@@ -1,0 +1,11 @@
+version: 2
+
+sources:
+  - name: staging
+    tables:
+      - name: daily_price
+        description: Every price row loaded, valid or not. One row per source, symbol and session.
+  - name: quality
+    tables:
+      - name: issue
+        description: One row per broken data quality rule.

@@ -1,0 +1,60 @@
+version: 2
+
+models:
+  - name: int_price_metrics
+    description: Return, 20-session average and volatility, computed within each source.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [source, symbol, trading_date]
+
+  - name: dim_symbol
+    description: One row per stock or index.
+    columns:
+      - name: symbol
+        data_tests: [unique, not_null]
+
+  - name: dim_date
+    description: One row per calendar day. Sessions come from the index, so holidays are right.
+    columns:
+      - name: calendar_date
+        data_tests: [unique, not_null]
+
+  - name: fct_daily_price
+    description: One row per symbol and trading session. Prices are in VND.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [symbol, trading_date]
+    columns:
+      - name: symbol
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('dim_symbol'), field: symbol}
+      - name: trading_date
+        data_tests:
+          - not_null
+          - relationships:
+              arguments: {to: ref('dim_date'), field: calendar_date}
+      - name: close
+        data_tests: [not_null]
+
+  - name: fct_reconciliation
+    description: Close price in both sources, with a verdict for each symbol and session.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [symbol, trading_date]
+    columns:
+      - name: status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [matched, adjusted_level, mismatch, only_in_primary, only_in_secondary]
+
+  - name: rpt_market_daily
+    description: Index level, market breadth and traded value per session.
+    columns:
+      - name: trading_date
+        data_tests: [unique, not_null]

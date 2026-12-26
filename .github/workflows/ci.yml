@@ -1,0 +1,14 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cp .env.example .env
+      - run: docker compose build pipeline
+      - run: docker compose run --rm pipeline ruff check .
+      - run: docker compose run --rm pipeline pytest
+      - run: docker compose run --rm pipeline vn30 run --from 2025-01-01 --to 2025-06-30

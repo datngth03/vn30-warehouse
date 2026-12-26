@@ -1,0 +1,90 @@
+# docker compose up -d                       database only
+# docker compose run --rm pipeline vn30 ...  run the pipeline by hand
+# docker compose --profile superset up -d --wait   + dashboard on localhost:8088
+# docker compose --profile airflow up -d --wait    + scheduler on localhost:8080
+
+x-pipeline-env: &pipeline-env
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?copy .env.example to .env first}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./sql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # -h makes this wait for the real server, not the one used during setup
+      test: ["CMD-SHELL", "pg_isready -h localhost -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      retries: 20
+
+  pipeline:
+    build: {context: ., dockerfile: docker/pipeline/Dockerfile}
+    profiles: [pipeline]
+    env_file: .env
+    environment: *pipeline-env
+    volumes:
+      - .:/app
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  superset:
+    build: {context: ., dockerfile: docker/superset/Dockerfile}
+    profiles: [superset]
+    env_file: .env
+    environment:
+      SCARF_ANALYTICS: "false"
+    command:
+      - bash
+      - -c
+      - |
+        set -e
+        superset db upgrade
+        superset fab create-admin --username admin --firstname Local --lastname Admin \
+          --email admin@example.com --password "$$SUPERSET_ADMIN_PASSWORD"
+        superset init
+        exec /usr/bin/run-server.sh
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8088/health"]
+      interval: 10s
+      retries: 30
+    ports:
+      - "127.0.0.1:8088:8088"
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  airflow:
+    build: {context: ., dockerfile: docker/airflow/Dockerfile}
+    profiles: [airflow]
+    env_file: .env
+    command: standalone
+    environment:
+      <<: *pipeline-env
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      # No login. Safe only because the port is open to this computer alone.
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"
+      VN30_DATA_DIR: /opt/vn30/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 10s
+      retries: 30
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags:ro
+      - ./data/raw:/opt/vn30/data/raw:ro
+      - lake:/opt/vn30/data/lake
+    depends_on:
+      postgres: {condition: service_healthy}
+
+volumes:
+  pgdata:
+  lake:

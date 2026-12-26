@@ -1,0 +1,18 @@
+name: vn30
+version: "1.0"
+profile: vn30
+
+flags:
+  send_anonymous_usage_stats: false
+
+vars:
+  primary_source: "{{ env_var('VN30_PRIMARY_SOURCE') }}"
+  secondary_source: "{{ env_var('VN30_SECONDARY_SOURCE', '') }}"
+  index_symbol: VNINDEX
+
+models:
+  vn30:
+    staging:
+      +materialized: view
+    marts:
+      +materialized: table

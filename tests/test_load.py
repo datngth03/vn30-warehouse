@@ -1,0 +1,47 @@
+from datetime import date
+
+import pandas as pd
+
+from vn30.lake import COLUMNS
+from vn30.load import LoadResult, load_batch
+
+DAY = date(2025, 3, 3)
+
+
+def prices(*rows):
+    return pd.DataFrame(rows, columns=COLUMNS)
+
+
+def test_loading_twice_changes_nothing(conn):
+    df = prices(["FPT", DAY, 10, 12, 9, 11, 100], ["VCB", DAY, 10, 12, 9, 11, None])
+    assert load_batch(conn, "s", "b", df) == LoadResult(2, 0, 0, 2, 0, 0)
+    assert load_batch(conn, "s", "b", df) == LoadResult(2, 0, 0, 0, 0, 2)
+    assert conn.execute("SELECT count(*) FROM staging.daily_price").fetchone()[0] == 2
+
+
+def test_corrected_price_replaces_the_old_one(conn):
+    load_batch(conn, "s", "b", prices(["FPT", DAY, 10, 12, 9, 11, 100]))
+    result = load_batch(conn, "s", "b", prices(["FPT", DAY, 10, 12, 9, 10, 100]))
+    assert result.updated == 1
+    assert conn.execute("SELECT close FROM staging.daily_price").fetchone()[0] == 10
+
+
+def test_duplicate_keeps_last_row_and_is_reported(conn):
+    df = prices(["FPT", DAY, 10, 12, 9, 11, 100], ["FPT", DAY, 10, 12, 9, 10, 100])
+    assert load_batch(conn, "s", "b", df) == LoadResult(2, 0, 1, 1, 0, 0)
+    assert conn.execute("SELECT close FROM staging.daily_price").fetchone()[0] == 10
+    assert conn.execute("SELECT rule FROM quality.issue").fetchall() == [
+        ("duplicate_key",)
+    ]
+    # A corrected file without the duplicate clears the report.
+    load_batch(conn, "s", "b", df.iloc[1:])
+    assert conn.execute("SELECT count(*) FROM quality.issue").fetchone()[0] == 0
+
+
+def test_row_without_a_date_is_counted_as_rejected(conn):
+    df = prices(["FPT", None, 10, 12, 9, 11, 100], ["VCB", DAY, 10, 12, 9, 11, 100])
+    assert load_batch(conn, "s", "b", df) == LoadResult(2, 1, 0, 1, 0, 0)
+
+
+def test_empty_batch_loads(conn):
+    assert load_batch(conn, "s", "b", prices()) == LoadResult(0, 0, 0, 0, 0, 0)
