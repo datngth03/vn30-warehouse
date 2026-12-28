@@ -171,19 +171,21 @@ docker compose run --rm pipeline vn30 query analysis/max_drawdown.sql
 
 ## Query tuning
 
-Measured with `EXPLAIN (ANALYZE, BUFFERS)` on a generated file as large as the real
-history: 125,947 rows. A buffer is one 8 KB page read.
+Measured with `EXPLAIN (ANALYZE, BUFFERS)` on the real Mendeley data, 73,553 rows, on
+a laptop. A buffer is one 8 KB page read.
 
 | Query | Before | After | Change |
 | --- | --- | --- | --- |
-| `missing_session` rule after a first load | 50.3 s, 4,830,836 buffers | 0.2 s, 490,516 buffers | `ANALYZE` after each load |
-| Newest price of each symbol | 84 ms, 2,176 buffers | 4 ms, 124 buffers | `LATERAL` with `LIMIT 1` instead of `DISTINCT ON` |
-| All stocks on one session | 8.9 ms, 382 buffers | 0.1 ms, 33 buffers | Index on `trading_date` |
+| `missing_session` rule after a first load | 50.0 s, 2,046,976 buffers | 0.13 s, 2,136 buffers | `ANALYZE` after each load |
+| Newest price of each symbol | 189 ms, 1,286 buffers | 2 ms, 97 buffers | `LATERAL` with `LIMIT 1` instead of `DISTINCT ON` |
 
-The first one was a real problem: the quality step took 40 seconds on the Mendeley
-data. The table had just been filled and had no statistics yet. PostgreSQL expected
-734 rows where there were 121,710, so it chose a plan that compared 247 million
-rows. The index was fine all along.
+The first one was a real problem: the quality step took 40 seconds, and now takes
+0.4. The table had just been filled and had no statistics yet. PostgreSQL expected
+249 rows where there were 68,546, so it chose a plan that compared 100 million
+pairs of rows. The index was fine all along.
+
+An index on `trading_date` also helps queries about all stocks on one session, which
+the index on symbol and date cannot serve well.
 
 ## Known limits
 
