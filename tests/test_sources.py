@@ -91,7 +91,8 @@ def test_ssi_accepts_an_empty_answer():
     assert list(ssi.to_frame([], 1000).columns) == COLUMNS
 
 
-def test_mendeley_maps_headers_and_extracts_the_index():
+def test_mendeley_maps_headers_and_extracts_the_index(monkeypatch):
+    monkeypatch.setenv("MENDELEY_PRICE_SCALE", "1")
     raw = pd.DataFrame(
         {
             "Ticker": ["fpt", "vcb"],
@@ -108,6 +109,14 @@ def test_mendeley_maps_headers_and_extracts_the_index():
 def test_mendeley_names_the_headers_it_found_when_it_cannot_map():
     with pytest.raises(ValueError, match="Gia"):
         mendeley.map_columns(pd.DataFrame({"Gia": [1]}))
+
+
+def test_mendeley_refuses_a_file_with_several_prices_per_session():
+    raw = pd.DataFrame(
+        {"ticker": ["FPT"] * 2, "date": ["2020-12-01"] * 2, "close": [50, 60]}
+    )
+    with pytest.raises(ValueError, match="several different closes"):
+        mendeley.map_columns(raw)
 
 
 def test_demo_window_does_not_change_the_prices():
