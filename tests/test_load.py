@@ -45,3 +45,11 @@ def test_row_without_a_date_is_counted_as_rejected(conn):
 
 def test_empty_batch_loads(conn):
     assert load_batch(conn, "s", "b", prices()) == LoadResult(0, 0, 0, 0, 0, 0)
+
+
+def test_new_rows_are_visible_to_the_query_planner(conn):
+    # On a table without statistics the missing_session rule took 50 seconds.
+    load_batch(conn, "s", "b", prices(["FPT", DAY, 10, 12, 9, 11, 100]))
+    query = """SELECT count(*) FROM pg_stats
+               WHERE schemaname = 'staging' AND tablename = 'daily_price'"""
+    assert conn.execute(query).fetchone()[0] > 0

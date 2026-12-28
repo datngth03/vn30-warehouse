@@ -98,4 +98,7 @@ def load_batch(
                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
             (source, batch, *astuple(result)),
         )
+        # Autovacuum has not seen the new rows yet. Without fresh statistics the
+        # planner expects a small table and the next step can take a minute.
+        cur.execute("ANALYZE staging.daily_price")
     return result

@@ -42,9 +42,8 @@ def test_incremental_builds_equal_a_full_rebuild(conn, build):
     # A price that was fine before and is broken now: its row must disappear.
     conn.execute(change.format("close = NULL"), ("DEMO10", date(2025, 4, 2)))
     run_checks(conn)
-    written_by = (
-        "SELECT DISTINCT xmin FROM warehouse.fct_daily_price WHERE symbol = 'DEMO01'"
-    )
+    written_by = """SELECT DISTINCT xmin::text FROM warehouse.fct_daily_price
+                    WHERE symbol = 'DEMO01' ORDER BY 1"""
     before = rows(conn, written_by)
     assert build() == "incremental"
     assert rows(conn, written_by) == before  # unchanged symbols are not rewritten

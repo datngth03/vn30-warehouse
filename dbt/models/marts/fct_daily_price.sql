@@ -2,7 +2,10 @@
     materialized='incremental',
     incremental_strategy='append',
     pre_hook='{{ delete_rebuilt_rows() }}',
-    indexes=[{'columns': ['symbol', 'trading_date'], 'unique': true}]
+    indexes=[
+        {'columns': ['symbol', 'trading_date'], 'unique': true},
+        {'columns': ['trading_date']}
+    ]
 ) }}
 -- depends_on: {{ ref('int_rebuild_from') }}
 
