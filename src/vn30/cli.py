@@ -1,9 +1,11 @@
 """Command line entry point: vn30 <command>. Airflow calls the same commands."""
 
 import argparse
-import subprocess
+import logging
+import os
+import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import date, timedelta
 from pathlib import Path
@@ -13,8 +15,11 @@ import psycopg
 from vn30 import config
 from vn30.lake import batch_path, read_batch, write_batch
 from vn30.load import load_batch
+from vn30.monitor import run_monitoring
 from vn30.quality import run_checks
+from vn30.runlog import log, step
 from vn30.sources import SOURCES
+from vn30.warehouse import build
 
 REPORT = {
     "Rows in staging": "SELECT source, count(*) FROM staging.daily_price GROUP BY 1 ORDER BY 1",
@@ -41,40 +46,102 @@ def only_writer() -> Iterator[psycopg.Connection]:
         yield conn  # closing the connection releases the lock
 
 
+def init_db() -> None:
+    """Create missing tables. Safe on a new or an existing database."""
+    with only_writer() as conn:
+        for path in sorted(config.SQL_DIR.glob("*.sql")):
+            if not path.name.startswith("000"):  # creates databases, once only
+                conn.execute(path.read_text(encoding="utf-8"))
+
+
 def extract(source: str, start: date, end: date) -> None:
-    df = SOURCES[source](start, end)
-    path = write_batch(df, source, start, end)
-    print(f"extract {source}: {len(df):,} rows -> {path}")
+    with step("extract", source) as current:
+        df = SOURCES[source](start, end)
+        path = write_batch(df, source, start, end)
+        current.row_count = len(df)
+        log.info("saved %s", path)
 
 
 def load(source: str, start: date, end: date) -> None:
     path = batch_path(source, start, end)
-    with only_writer() as conn:
-        print(f"load {source}: {load_batch(conn, source, path.name, read_batch(path))}")
+    with step("load", source) as current, only_writer() as conn:
+        result = load_batch(conn, source, path.name, read_batch(path))
+        current.row_count = result.inserted + result.updated
+        log.info("%s", result)
 
 
 def quality() -> None:
-    with only_writer() as conn:
-        print(f"quality: {run_checks(conn)}")
+    with step("quality") as current, only_writer() as conn:
+        counts = run_checks(conn)
+        current.row_count = sum(counts.values())
+        log.info("issues %s", counts)
 
 
-def transform() -> None:
-    folder = str(config.DBT_DIR)
-    command = ["dbt", "build", "--project-dir", folder, "--profiles-dir", folder]
-    with only_writer():
-        subprocess.run(command, check=True)
+def transform(full_refresh: bool = False) -> None:
+    with step("transform") as current, only_writer() as conn:
+        mode = build(conn, full_refresh)
+        query = "SELECT count(*) FROM warehouse.fct_daily_price"
+        current.row_count = conn.execute(query).fetchone()[0]
+        log.info("warehouse build mode=%s", mode)
+
+
+def monitor(as_of: date) -> None:
+    """Check the primary source. Exits with an error so that Airflow notices."""
+    source = config.configured_sources()[0]
+    with step("monitor", source), psycopg.connect(config.database_dsn()) as conn:
+        results = run_monitoring(conn, source, as_of)
+        conn.commit()  # keep the findings even though the step may now fail
+        for result in results:
+            level = logging.INFO if result.passed else logging.ERROR
+            log.log(
+                level,
+                "check=%s passed=%s %s",
+                result.name,
+                result.passed,
+                result.detail,
+            )
+        failed = [f"{r.name}: {r.detail}" for r in results if not r.passed]
+        if failed:
+            sys.exit("Monitoring failed. " + "; ".join(failed))
+
+
+def print_counts(title: str, rows: Iterable[tuple[str, int]]) -> None:
+    print(f"\n{title}")
+    for label, count in rows:
+        print(f"  {label:<45}{count:>10,}")
 
 
 def report() -> None:
     with psycopg.connect(config.database_dsn()) as conn:
         for title, query in REPORT.items():
-            print(f"\n{title}")
-            for label, count in conn.execute(query):
-                print(f"  {label:<45}{count:>10,}")
+            print_counts(title, conn.execute(query))
+
+
+def status() -> None:
+    """Answer: did it run, when, for how long, and is the data up to date?"""
+    with psycopg.connect(config.database_dsn()) as conn:
+        print("Last run of each step")
+        for row in conn.execute(
+            """SELECT DISTINCT ON (step, source) started_at, step, source, status,
+                      seconds, row_count, error
+               FROM ops.step_run ORDER BY step, source, id DESC"""
+        ):
+            started, name, source, state, seconds, count, error = row
+            print(
+                f"  {started:%Y-%m-%d %H:%M} {name:<10}{source or '':<10}{state:<9}"
+                f"{seconds or 0:>7} s {count if count is not None else '-':>8} rows  {error or ''}"
+            )
+        print("\nLast result of each check")
+        for name, source, passed, detail in conn.execute(
+            """SELECT DISTINCT ON (check_name, source) check_name, source, passed, detail
+               FROM ops.check_result ORDER BY check_name, source, id DESC"""
+        ):
+            print(f"  {name:<10}{source:<10}{'ok' if passed else 'FAILED':<8}{detail}")
 
 
 def run(start: date, end: date) -> None:
     began = time.perf_counter()
+    init_db()
     for source in config.configured_sources():
         extract(source, start, end)
         load(source, start, end)
@@ -82,6 +149,7 @@ def run(start: date, end: date) -> None:
     transform()
     report()
     print(f"\nFinished in {time.perf_counter() - began:.1f} s")
+    monitor(end)
 
 
 def profile(path: Path) -> None:
@@ -104,7 +172,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     commands.add_parser("extract", parents=[one_source], help="source -> data lake")
     commands.add_parser("load", parents=[one_source], help="data lake -> staging")
     commands.add_parser("quality", help="check staging and record issues")
-    commands.add_parser("transform", help="build and test the warehouse with dbt")
+    transform_parser = commands.add_parser(
+        "transform", help="build the warehouse with dbt"
+    )
+    transform_parser.add_argument(
+        "--full-refresh",
+        action="store_true",
+        help="rebuild every row, not only changes",
+    )
+    monitor_parser = commands.add_parser("monitor", help="check freshness and volume")
+    monitor_parser.add_argument("--as-of", type=date.fromisoformat, default=yesterday)
+    commands.add_parser("init-db", help="create missing tables, also after an upgrade")
+    commands.add_parser("status", help="show the last run of each step and check")
     commands.add_parser("report", help="print row and issue counts")
     commands.add_parser("profile", help="describe a raw file").add_argument(
         "path", type=Path
@@ -117,6 +196,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main() -> None:
+    logging.basicConfig(
+        level=os.getenv("LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
     args = vars(parse_args())
     command = args.pop("command")
     handlers = {
@@ -125,7 +208,10 @@ def main() -> None:
         "load": load,
         "quality": quality,
         "transform": transform,
+        "monitor": monitor,
+        "init-db": init_db,
         "report": report,
+        "status": status,
         "profile": profile,
     }
     handlers[command](**args)

@@ -5,6 +5,10 @@ sources:
     tables:
       - name: daily_price
         description: Every price row loaded, valid or not. One row per source, symbol and session.
+  - name: ops
+    tables:
+      - name: warehouse_build
+        description: One row per successful warehouse build, written by vn30 transform.
   - name: quality
     tables:
       - name: issue

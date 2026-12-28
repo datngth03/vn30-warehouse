@@ -8,10 +8,15 @@ models:
           arguments:
             columns: [source, symbol, trading_date]
 
+  - name: int_rebuild_from
+    description: Per symbol, the first session this build has to redo.
+
   - name: dim_symbol
-    description: One row per stock or index.
+    description: >
+      One row per symbol and VN30 membership period (SCD type 2).
+      valid_to is exclusive, and empty for the current version.
     columns:
-      - name: symbol
+      - name: symbol_key
         data_tests: [unique, not_null]
 
   - name: dim_date
@@ -27,11 +32,11 @@ models:
           arguments:
             columns: [symbol, trading_date]
     columns:
-      - name: symbol
+      - name: symbol_key
         data_tests:
           - not_null
           - relationships:
-              arguments: {to: ref('dim_symbol'), field: symbol}
+              arguments: {to: ref('dim_symbol'), field: symbol_key}
       - name: trading_date
         data_tests:
           - not_null

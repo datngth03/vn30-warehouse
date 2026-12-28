@@ -1,0 +1,18 @@
+version: 2
+
+seeds:
+  - name: basket_changes
+    description: >
+      Every stock that joined or left the VN30, with the HOSE effective date.
+      History starts on 2024-02-05 with the full basket of that day.
+    config:
+      column_types: {effective_date: date}
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [effective_date, symbol]
+    columns:
+      - name: action
+        data_tests:
+          - accepted_values:
+              arguments: {values: [add, remove]}

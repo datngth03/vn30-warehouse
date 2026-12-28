@@ -31,3 +31,5 @@ testpaths = ["tests"]
 
 [tool.ruff.lint]
 extend-select = ["I", "B", "UP"]
+# Windows mounts mark every file as executable, which this rule misreads.
+ignore = ["EXE002"]

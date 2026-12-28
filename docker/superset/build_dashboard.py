@@ -272,6 +272,25 @@ TABS = {
                 ),
             ),
         ],
+        [
+            (
+                "Pipeline steps, newest first",
+                "step_run",
+                6,
+                table(
+                    ["started_at", "step", "source", "status", "seconds", "row_count"],
+                    "started_at",
+                    show_cell_bars=False,
+                    table_timestamp_format="%Y-%m-%d %H:%M",
+                ),
+            ),
+            (
+                "Freshness and volume checks",
+                "check_result",
+                6,
+                table(["as_of", "check_name", "source", "passed", "detail"], "as_of"),
+            ),
+        ],
     ],
 }
 
@@ -336,6 +355,8 @@ def main() -> None:
             ("warehouse", "fct_daily_price"),
             ("warehouse", "fct_reconciliation"),
             ("quality", "issue"),
+            ("ops", "step_run"),
+            ("ops", "check_result"),
         ]
     }
     default = first_symbol(http, datasets["fct_daily_price"])

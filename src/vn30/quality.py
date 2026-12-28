@@ -100,20 +100,44 @@ RULES = [
 
 
 def run_checks(conn: psycopg.Connection) -> dict[str, int]:
-    """Re-check all of staging and replace the previous findings."""
+    """Re-check all of staging and bring quality.issue in line with the findings.
+
+    An issue that is still there keeps its first detected_at. The warehouse
+    build relies on that to notice new errors.
+    """
     params = {"index": INDEX_SYMBOL, "limit": PRICE_LIMIT}
     counts = {}
     with conn.transaction(), conn.cursor() as cur:
-        # Duplicates are found while loading; staging cannot show them any more.
-        cur.execute("DELETE FROM quality.issue WHERE rule <> 'duplicate_key'")
+        cur.execute(
+            """CREATE TEMP TABLE found (
+                   source text, symbol text, trading_date date, detail text
+               ) ON COMMIT DROP"""
+        )
         for rule in RULES:
-            cur.execute(
-                f"""INSERT INTO quality.issue
-                        (source, symbol, trading_date, detail, rule, severity)
-                    SELECT found.*, %(rule)s, %(severity)s FROM ({rule.query}) AS found""",
-                params | {"rule": rule.name, "severity": rule.severity},
-            )
+            cur.execute("TRUNCATE found")
+            cur.execute(f"INSERT INTO found {rule.query}", params)
             counts[rule.name] = cur.rowcount
+            cur.execute(
+                """DELETE FROM quality.issue AS i
+                   WHERE i.rule = %s AND NOT EXISTS (
+                       SELECT 1 FROM found AS f
+                       WHERE f.source = i.source AND f.symbol = i.symbol
+                         AND f.trading_date = i.trading_date
+                   )""",
+                (rule.name,),
+            )
+            cur.execute(
+                """INSERT INTO quality.issue
+                       (source, symbol, trading_date, detail, rule, severity)
+                   SELECT source, symbol, trading_date, detail, %s, %s FROM found
+                   ON CONFLICT (source, symbol, trading_date, rule)
+                   DO UPDATE SET detail = EXCLUDED.detail, severity = EXCLUDED.severity""",
+                (rule.name, rule.severity),
+            )
+        # Duplicates are found while loading; staging cannot show them any more.
         cur.execute("SELECT count(*) FROM quality.issue WHERE rule = 'duplicate_key'")
         counts["duplicate_key"] = cur.fetchone()[0]
+        cur.execute(
+            "DELETE FROM quality.issue WHERE NOT rule = ANY(%s)", (list(counts),)
+        )  # rules that no longer exist
     return counts

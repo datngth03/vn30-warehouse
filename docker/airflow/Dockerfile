@@ -10,5 +10,5 @@ COPY --chown=airflow pyproject.toml ./
 COPY --chown=airflow src ./src
 RUN python -m venv .venv \
     && PIP_USER=false .venv/bin/pip install --no-cache-dir ".[dbt]"
-COPY --chown=airflow config ./config
+COPY --chown=airflow sql ./sql
 COPY --chown=airflow dbt ./dbt

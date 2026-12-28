@@ -1,5 +1,6 @@
 """Settings, read from environment variables or a local .env file."""
 
+import csv
 import os
 from pathlib import Path
 
@@ -13,7 +14,7 @@ INDEX_SYMBOL = "VNINDEX"
 DATA_DIR = Path(os.getenv("VN30_DATA_DIR", "data"))
 LAKE_DIR = DATA_DIR / "lake"
 RAW_DIR = DATA_DIR / "raw"
-SYMBOLS_FILE = Path(os.getenv("VN30_SYMBOLS_FILE", "config/symbols.txt"))
+SQL_DIR = Path(os.getenv("VN30_SQL_DIR", "sql"))
 DBT_DIR = Path(os.getenv("VN30_DBT_DIR", "dbt"))
 
 
@@ -34,5 +35,11 @@ def configured_sources() -> list[str]:
 
 
 def read_symbols() -> list[str]:
-    lines = SYMBOLS_FILE.read_text(encoding="utf-8").splitlines()
-    return [s.strip() for s in lines if s.strip() and not s.startswith("#")]
+    """Every stock that was in the VN30 at some point since the history starts.
+
+    Stocks that left stay in the list. Dropping them would leave only the
+    winners, and past figures would look better than they were.
+    """
+    with (DBT_DIR / "seeds" / "basket_changes.csv").open(encoding="utf-8") as file:
+        changes = csv.DictReader(file)
+        return sorted({row["symbol"] for row in changes if row["basket"] == "VN30"})

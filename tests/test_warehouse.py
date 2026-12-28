@@ -1,9 +1,6 @@
 """Load both demo feeds, build the warehouse with dbt and check the verdicts."""
 
-import shutil
-import subprocess
 from datetime import date
-from pathlib import Path
 
 import pytest
 
@@ -11,24 +8,15 @@ from vn30.load import load_batch
 from vn30.quality import run_checks
 from vn30.sources import demo
 
-DBT_DIR = Path(__file__).parents[1] / "dbt"
 START, END = date(2025, 1, 2), date(2025, 6, 30)
 
 
 @pytest.fixture
-def warehouse(conn, monkeypatch, tmp_path):
-    if shutil.which("dbt") is None:
-        pytest.skip("dbt is not installed")
+def warehouse(conn, build):
     load_batch(conn, "demo_a", "a", demo.fetch_a(START, END))
     load_batch(conn, "demo_b", "b", demo.fetch_b(START, END))
     run_checks(conn)
-    monkeypatch.setenv("POSTGRES_DB", conn.info.dbname)
-    monkeypatch.setenv("VN30_PRIMARY_SOURCE", "demo_a")
-    monkeypatch.setenv("VN30_SECONDARY_SOURCE", "demo_b")
-    command = ["dbt", "build", "--project-dir", DBT_DIR, "--profiles-dir", DBT_DIR]
-    command += ["--target-path", tmp_path / "target", "--log-path", tmp_path / "logs"]
-    done = subprocess.run(command, check=False, capture_output=True, text=True)
-    assert done.returncode == 0, done.stdout
+    build()
     return conn
 
 

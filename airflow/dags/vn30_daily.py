@@ -9,6 +9,7 @@ from datetime import timedelta
 import pendulum
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.sdk import DAG
+from alerts import notify_failure
 
 RUN = "cd /opt/vn30 && source .venv/bin/activate && "
 # Read a week each time, so late corrections from the source are picked up.
@@ -34,11 +35,19 @@ with DAG(
         "retry_delay": timedelta(minutes=2),
         "retry_exponential_backoff": True,
         "execution_timeout": timedelta(minutes=30),
+        "on_failure_callback": notify_failure,
     },
 ) as dag:
+    prepare = BashOperator(task_id="prepare", bash_command=RUN + "vn30 init-db")
     quality = BashOperator(task_id="quality", bash_command=RUN + "vn30 quality")
     transform = BashOperator(task_id="transform", bash_command=RUN + "vn30 transform")
     report = BashOperator(task_id="report", bash_command=RUN + "vn30 report")
+    # Old or missing data does not improve by asking again, so no retries.
+    monitor = BashOperator(
+        task_id="monitor",
+        bash_command=f"{RUN}vn30 monitor --as-of {{{{ {DAY}.to_date_string() }}}}",
+        retries=0,
+    )
 
     for source in SOURCES:
         extract = BashOperator(
@@ -49,5 +58,5 @@ with DAG(
             task_id=f"load_{source}",
             bash_command=f"{RUN}vn30 load --source {source} {WINDOW}",
         )
-        extract >> load >> quality
-    quality >> transform >> report
+        prepare >> extract >> load >> quality
+    quality >> transform >> [report, monitor]
