@@ -69,6 +69,13 @@ docker compose exec airflow airflow backfill create --dag-id vn30_daily \
     --from-date 2025-03-05 --to-date 2025-03-12
 ```
 
+Short of memory? This runs the whole DAG once without the scheduler and the web
+page. It needs about 0.5 GB instead of 1.5 GB:
+
+```bash
+docker compose --profile airflow run --rm --build airflow bash -c "airflow db migrate && airflow dags test vn30_daily 2025-03-14T11:00:00+00:00"
+```
+
 The state of the pipeline, without opening Airflow:
 
 ```bash
@@ -146,6 +153,37 @@ data stays. The first build after an upgrade is a full one.
 | `warehouse.rpt_market_daily` | session | Index, breadth, traded value |
 | `ops.step_run` | pipeline step | Duration, row count, error |
 | `ops.check_result` | check | Freshness and volume |
+
+## Analysis queries
+
+The files in `analysis/` answer questions about the stocks with plain SQL. Run one
+with `vn30 query`, and add `--explain` to see its execution plan:
+
+```bash
+docker compose run --rm pipeline vn30 query analysis/max_drawdown.sql
+```
+
+| File | Question | Technique |
+| --- | --- | --- |
+| `max_drawdown.sql` | How far did each stock fall from its peak, and when did it recover? | Running maximum, `LATERAL` |
+| `losing_streaks.sql` | What was the longest run of falling sessions? | Gaps and islands |
+| `monthly_leaders.sql` | Which stocks beat the index each month? | `DISTINCT ON`, `lag`, `rank` |
+
+## Query tuning
+
+Measured with `EXPLAIN (ANALYZE, BUFFERS)` on a generated file as large as the real
+history: 125,947 rows. A buffer is one 8 KB page read.
+
+| Query | Before | After | Change |
+| --- | --- | --- | --- |
+| `missing_session` rule after a first load | 50.3 s, 4,830,836 buffers | 0.2 s, 490,516 buffers | `ANALYZE` after each load |
+| Newest price of each symbol | 84 ms, 2,176 buffers | 4 ms, 124 buffers | `LATERAL` with `LIMIT 1` instead of `DISTINCT ON` |
+| All stocks on one session | 8.9 ms, 382 buffers | 0.1 ms, 33 buffers | Index on `trading_date` |
+
+The first one was a real problem: the quality step took 40 seconds on the Mendeley
+data. The table had just been filled and had no statistics yet. PostgreSQL expected
+734 rows where there were 121,710, so it chose a plan that compared 247 million
+rows. The index was fine all along.
 
 ## Known limits
 

@@ -12,3 +12,13 @@ jobs:
       - run: docker compose run --rm pipeline ruff check .
       - run: docker compose run --rm pipeline pytest
       - run: docker compose run --rm pipeline vn30 run --from 2025-01-01 --to 2025-06-30
+  airflow:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cp .env.example .env
+      - run: docker compose --profile airflow build airflow
+      - name: Run the whole DAG once
+        run: >
+          docker compose --profile airflow run --rm airflow bash -c
+          "airflow db migrate && airflow dags test vn30_daily 2025-03-14T11:00:00+00:00"
