@@ -152,6 +152,23 @@ def run(start: date, end: date) -> None:
     monitor(end)
 
 
+def query(path: Path, explain: bool) -> None:
+    """Run a file from analysis/, or show its real execution plan."""
+    sql = path.read_text(encoding="utf-8")
+    with psycopg.connect(config.database_dsn()) as conn:
+        conn.read_only = True
+        if explain:
+            for (line,) in conn.execute(f"EXPLAIN (ANALYZE, BUFFERS) {sql}"):
+                print(line)
+            return
+        rows = conn.execute(sql)
+        header = [column.name for column in rows.description]
+        table = [header, *([str(v) if v is not None else "" for v in r] for r in rows)]
+    widths = [max(map(len, column)) for column in zip(*table, strict=True)]
+    for row in table:
+        print("  ".join(v.ljust(w) for v, w in zip(row, widths, strict=True)).rstrip())
+
+
 def profile(path: Path) -> None:
     from vn30.profile import print_profile
 
@@ -185,6 +202,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     commands.add_parser("init-db", help="create missing tables, also after an upgrade")
     commands.add_parser("status", help="show the last run of each step and check")
     commands.add_parser("report", help="print row and issue counts")
+    query_parser = commands.add_parser("query", help="run a SQL file from analysis/")
+    query_parser.add_argument("path", type=Path)
+    query_parser.add_argument(
+        "--explain", action="store_true", help="show the plan and the time instead"
+    )
     commands.add_parser("profile", help="describe a raw file").add_argument(
         "path", type=Path
     )
@@ -212,6 +234,7 @@ def main() -> None:
         "init-db": init_db,
         "report": report,
         "status": status,
+        "query": query,
         "profile": profile,
     }
     handlers[command](**args)
