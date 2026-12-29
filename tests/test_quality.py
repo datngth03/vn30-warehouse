@@ -57,3 +57,22 @@ def test_repeated_index_rows_are_not_sessions(conn):
         ("repeated_index", date(2008, 5, 27)),
         ("repeated_index", date(2008, 5, 28)),
     ]
+
+
+def test_price_limit_of_the_exchange_a_stock_was_on(conn):
+    """BSR traded on UPCOM, where the limit is 15%, until 17 January 2025."""
+    closes = {
+        date(2025, 1, 13): 20_000,
+        date(2025, 1, 14): 22_400,  # +12%, fine on UPCOM
+        date(2025, 1, 15): 26_000,  # +16%, too much there as well
+        date(2025, 1, 20): 26_000,
+        date(2025, 1, 21): 29_120,  # +12%, too much on HOSE
+    }
+    rows = [["BSR", day, None, None, None, close, 1] for day, close in closes.items()]
+    load_batch(conn, "demo_a", "b", pd.DataFrame(rows, columns=COLUMNS))
+    run_checks(conn)
+    found = conn.execute("SELECT rule, trading_date FROM quality.issue ORDER BY 2")
+    assert found.fetchall() == [
+        ("price_limit_breach", date(2025, 1, 15)),
+        ("price_limit_breach", date(2025, 1, 21)),
+    ]

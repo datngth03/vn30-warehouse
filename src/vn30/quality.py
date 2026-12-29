@@ -1,14 +1,21 @@
 """Data quality rules. Each rule is a query that returns the rows breaking it."""
 
 from dataclasses import dataclass
+from datetime import date
 
 import psycopg
 
 from vn30.config import INDEX_SYMBOL
 
 # HOSE limits a stock's daily move to 7% of its reference price. The extra 0.1
-# point allows for rounding in adjusted prices.
+# point allows for rounding.
 PRICE_LIMIT = 0.071
+# Stocks that came from another exchange: the limit there and the first day on HOSE.
+EARLIER_LIMITS = {
+    "BSR": (0.151, date(2025, 1, 17)),  # UPCOM
+    "GVR": (0.151, date(2020, 3, 17)),  # UPCOM
+    "SSI": (0.101, date(2007, 10, 29)),  # Hanoi
+}
 
 
 @dataclass(frozen=True)
@@ -87,7 +94,11 @@ RULES = [
                          round((close / previous_close - 1) * 100, 1),
                          trim_scale(previous_close), trim_scale(close))
            FROM valid
-           WHERE abs(close / previous_close - 1) > %(limit)s""",
+           LEFT JOIN unnest(
+               %(moved)s::text[], %(earlier_limits)s::numeric[], %(hose_from)s::date[]
+           ) AS earlier (moved, price_limit, hose_from)
+               ON symbol = moved AND trading_date < hose_from
+           WHERE abs(close / previous_close - 1) > coalesce(price_limit, %(limit)s)""",
     ),
     Rule(
         # The index trades every session, so its dates are the market calendar.
@@ -123,6 +134,14 @@ RULES = [
     ),
 ]
 
+PARAMS = {
+    "index": INDEX_SYMBOL,
+    "limit": PRICE_LIMIT,
+    "moved": list(EARLIER_LIMITS),
+    "earlier_limits": [limit for limit, _ in EARLIER_LIMITS.values()],
+    "hose_from": [day for _, day in EARLIER_LIMITS.values()],
+}
+
 
 def run_checks(conn: psycopg.Connection) -> dict[str, int]:
     """Re-check all of staging and bring quality.issue in line with the findings.
@@ -130,7 +149,6 @@ def run_checks(conn: psycopg.Connection) -> dict[str, int]:
     An issue that is still there keeps its first detected_at. The warehouse
     build relies on that to notice new errors.
     """
-    params = {"index": INDEX_SYMBOL, "limit": PRICE_LIMIT}
     counts = {}
     with conn.transaction(), conn.cursor() as cur:
         cur.execute(
@@ -140,7 +158,7 @@ def run_checks(conn: psycopg.Connection) -> dict[str, int]:
         )
         for rule in RULES:
             cur.execute("TRUNCATE found")
-            cur.execute(f"INSERT INTO found {rule.query}", params)
+            cur.execute(f"INSERT INTO found {rule.query}", PARAMS)
             counts[rule.name] = cur.rowcount
             cur.execute(
                 """DELETE FROM quality.issue AS i

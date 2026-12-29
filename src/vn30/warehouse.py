@@ -7,7 +7,7 @@ from datetime import datetime
 import psycopg
 
 from vn30 import config
-from vn30.quality import PRICE_LIMIT, RULES
+from vn30.quality import PARAMS, RULES
 
 
 def fingerprint() -> str:
@@ -16,9 +16,7 @@ def fingerprint() -> str:
     When a model, a quality rule, the basket history or the choice of sources
     changes, rows built earlier are out of date and the build must start over.
     """
-    digest = hashlib.sha256(
-        repr((config.configured_sources(), RULES, PRICE_LIMIT)).encode()
-    )
+    digest = hashlib.sha256(repr((config.configured_sources(), RULES, PARAMS)).encode())
     for folder in ["models", "macros", "seeds"]:
         for path in sorted((config.DBT_DIR / folder).rglob("*")):
             if path.suffix in {".sql", ".csv"}:
