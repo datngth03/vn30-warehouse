@@ -2,9 +2,10 @@
 
 https://cafef.vn/du-lieu/du-lieu-download.chn
 
-CafeF publishes one file per session and one with the whole history. The history
-file is downloaded once by hand into data/raw/cafef; sessions after it are fetched
-one by one. CafeF gives the data for reference only, so it stays out of Git.
+CafeF publishes two files per session, one for the stocks and one for the indices,
+and the same two with the whole history. The history is downloaded once by hand into
+data/raw/cafef; sessions after it are fetched one by one. CafeF gives the data for
+reference only, so it stays out of Git.
 """
 
 import io
@@ -111,7 +112,11 @@ def _history_end(path: Path) -> date:
 
 
 def download(session: requests.Session, kind: str, day: date) -> bytes | None:
-    """The file of one session, or None when the market was closed."""
+    """The file of one session, or None when CafeF has none.
+
+    Mostly the market was closed, but the file can also be late or missing. A late
+    one is picked up by the next daily runs, because each reads a week.
+    """
     url = f"{BASE_URL}/{day:%Y%m%d}/CafeF.{kind}.{day:%d%m%Y}.zip"
     for attempt in range(1, MAX_ATTEMPTS + 1):
         last_try = attempt == MAX_ATTEMPTS

@@ -1,7 +1,10 @@
 """The data lake: one Parquet file per source and date range.
 
-A batch file keeps every row the source returned, duplicates included, so any
-later question about the data can be answered without calling the source again.
+A batch file keeps every row the source module returned, duplicates included, so
+a load can be repeated or examined without reading the source again. It is not a
+copy of the original: our symbols are already picked, prices are in VND and the
+Mendeley dates are restored. Files downloaded by hand stay as they are in data/raw.
+CafeF's daily files are not kept.
 """
 
 from datetime import date

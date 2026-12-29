@@ -1,14 +1,14 @@
 # VN30 Market Data Warehouse
 
-A daily data pipeline for the VN30 stocks and the VN-Index. It loads prices from
-two sources, checks them against the rules of the Vietnamese market, reconciles
-the two sources and serves a dashboard.
+A data pipeline for the daily prices of the VN30 stocks and the VN-Index. It loads
+them from two sources, checks them against the rules of the Vietnamese market,
+reconciles the two sources and serves a dashboard.
 
 **Status:** it has run on real prices from 28 July 2000 to 25 December 2026, with
-CafeF as the main source and a Mendeley dataset as the second one. See
+CafeF as the main source and a Mendeley dataset as the second one. The two are
+reconciled from October 2000 to July 2021, the period both cover. See
 [what the real data showed](#what-the-real-data-showed). The demo and the screenshots
-use synthetic data. A connector for the SSI API is written from the public
-documentation and has not yet run against the real API.
+use synthetic data.
 
 ![Data quality page, demo data](docs/images/data-quality.png)
 
@@ -22,26 +22,47 @@ flowchart LR
     D -- error --> E[quarantine]
     D -- valid --> F[Warehouse<br>dbt star schema]
     F --> G[Superset<br>dashboard]
-    F --> H[Freshness and<br>volume checks]
-    H -- failed --> I[Alert]
+    C --> H[Freshness and<br>volume checks]
+    H -- failed --> I[Run marked<br>as failed]
 ```
 
-Airflow runs these steps every morning after a trading day, at 10:30 Vietnam time.
-Every step can be repeated safely.
+An Airflow DAG runs these steps in order. Every step can be repeated safely.
 
+- **Automatic price collection.** The history comes from files downloaded once by
+  hand; the pipeline fetches later sessions from CafeF itself. The DAG reads the last
+  seven days each time, so late files and corrections are picked up.
+- **Data lake.** Each extract is saved as one Parquet file per source and period, with
+  our stocks picked and prices in VND. The downloaded history stays as it is in `data/raw`.
 - **Idempotent loads.** Loading a batch again changes nothing. An audit table
   accounts for every row: read = rejected + duplicate + inserted + updated + unchanged.
-- **Eight quality rules.** Rows with impossible values are held back. Suspicious
-  rows, such as a move beyond the 7% HOSE limit, stay in and are flagged.
+  Each part is counted on its own, so a load that loses a row fails and is undone.
+  A lock keeps two runs from writing at the same time.
+- **Eight quality rules.** Rows with impossible values and index rows copied from the
+  day before are held back. A move beyond the limit of the exchange (7% on HOSE), a
+  duplicate or a missing session is flagged as a warning.
 - **Reconciliation.** A steady gap between the sources is recognised as dividend
-  or split adjustment; a gap on one session is reported as a wrong price.
+  or split adjustment; a gap on one session is reported as a wrong price. The second
+  source fills the sessions for which the main one has no valid price.
+- **Price metrics.** Daily return, 20-session average and 20-session volatility,
+  computed within each source. A move beyond the daily limit gets no return, so a
+  split does not pass for a loss. A return always starts at the session before, so a
+  session filled by the second source is not counted twice.
 - **Incremental warehouse.** A build redoes only the symbols and dates that
   changed, including late corrections. A test proves the result equals a full
-  rebuild. A changed model, rule or source triggers a full rebuild by itself.
+  rebuild. A changed model, rule or source triggers a full rebuild by itself. The
+  dimensions, the reconciliation and the market report are small and are rebuilt in
+  full each time.
 - **VN30 membership over time (SCD type 2).** Prices from 2024 are read with the
   basket of 2024. The history covers every change since 2024-02-05, with sources.
-- **Monitoring.** Each step records its duration, row count and error. Old or
-  incomplete data fails the run and sends an alert.
+- **Monitoring.** Each step records its duration, row count and error, and
+  `vn30 status` prints the last run. If the main source is old or incomplete, the run
+  is marked as failed and the reason is logged.
+- **Dashboard as code.** A script builds the Superset dashboard with three tabs: the
+  market, one symbol and data quality. Running it again updates the same dashboard.
+- **Analysis queries.** SQL files for drawdowns, losing streaks and monthly leaders, run
+  with `vn30 query`. See [analysis queries](#analysis-queries).
+- **Continuous integration.** Every push runs the linter, the tests, the pipeline on
+  demo data and the whole Airflow DAG once.
 
 ## Run the demo
 
@@ -84,8 +105,6 @@ The state of the pipeline, without opening Airflow:
 docker compose run --rm pipeline vn30 status
 ```
 
-To get alerts, put a Slack webhook in `ALERT_WEBHOOK_URL` in `.env`.
-
 Tests and lint:
 
 ```bash
@@ -99,8 +118,9 @@ docker compose run --rm pipeline ruff check .
    the history of unadjusted stock prices (`CafeF.SolieuGD.Raw.Upto<date>.zip`) and of
    the indices (`CafeF.Index.Upto<date>.zip`) into `data/raw/cafef/`. No account is
    needed. CafeF offers the data for reference only, so do not publish it.
-   The pipeline itself downloads the sessions after that date, one small file a day,
-   and six sessions of January 2023 that the history lacks.
+   The pipeline itself downloads the sessions after that date, two small files a day,
+   and six sessions of January 2023 that the history lacks. It fetches 40 weekdays at
+   most, so a longer gap needs a newer history.
 2. Download the [Mendeley VN30 dataset](https://data.mendeley.com/datasets/gwpms6k9y5)
    (CC BY 4.0) into `data/raw/mendeley/`. Keep one file there and do not edit it.
    `docker compose run --rm pipeline vn30 profile data/raw/mendeley/<file>` describes it.
@@ -119,15 +139,10 @@ docker compose run --rm pipeline ruff check .
    docker compose exec -e POSTGRES_DB=vn30_real superset python /app/build_dashboard.py
    ```
 
-To try the SSI connector, put an
-[SSI API](https://developers.ssi.com.vn/docs/getting-started/first-api-call) key and
-secret in `.env` and use `ssi` as a source. Load one month first and check that prices
-come out in VND. If they are off by 1,000, change `SSI_PRICE_SCALE`.
-
 ### What the real data showed
 
-The pipeline loaded 134,386 rows from CafeF and 73,553 from the Mendeley file. The
-first run took 96 seconds on a laptop. A second run took 58 seconds and changed no row.
+The pipeline loaded 134,386 rows from CafeF and 73,553 from the Mendeley file. A first
+run takes two to four minutes on a laptop. A second run changed no row.
 
 - **The two sources agree on every close they share**, 73,267 in all. Agreement this
   exact suggests that the Mendeley file was taken from CafeF or from the same feed. It
@@ -142,8 +157,16 @@ first run took 96 seconds on a laptop. A second run took 58 seconds and changed 
   2008 repeat the prices and the volume of the day before, and no stock traded. Now the
   `repeated_index` rule holds such rows back. The first version also closed the market
   on 27 March 2009, when only the index was copied and stocks did trade.
-- **Splits looked like losses.** A move beyond the daily limit cannot be a market move,
-  so its return is now left empty. The worst fall of HPG went from 90.5% to 77.1%.
+- **Splits looked like losses.** A move beyond the daily limit is nearly always a split
+  or a dividend, so its return is left empty. The worst fall of HPG went from 90.5% to
+  76.3%.
+- **The limit depends on the exchange.** BSR and GVR first traded on UPCOM, with a limit
+  of 15%, and the stock SSI in Hanoi, with 10%. Judged by the 7% of HOSE, 82 normal
+  moves had lost their return.
+- **Filled sessions were counted twice.** After a session filled from Mendeley, the
+  CafeF return spanned two sessions, which made 177 returns wrong. Now it comes from
+  Mendeley too, or stays empty. A test multiplies the returns up and compares them with
+  the prices.
 
 ### The Mendeley dates
 
@@ -188,7 +211,7 @@ data stays. The first build after an upgrade is a full one.
 | `warehouse.dim_symbol` | symbol, membership period | VN30 membership over time |
 | `warehouse.dim_date` | calendar day | Calendar with trading sessions |
 | `warehouse.fct_reconciliation` | symbol, session | Both closes and the verdict |
-| `warehouse.rpt_market_daily` | session | Index, breadth, traded value |
+| `warehouse.rpt_market_daily` | session | Index, breadth, traded value (close × volume) |
 | `ops.step_run` | pipeline step | Duration, row count, error |
 | `ops.check_result` | check | Freshness and volume |
 
@@ -205,7 +228,7 @@ docker compose run --rm pipeline vn30 query analysis/max_drawdown.sql
 | --- | --- | --- |
 | `max_drawdown.sql` | How far did each stock fall from its peak, and when did it recover? | Running maximum, `LATERAL` |
 | `losing_streaks.sql` | What was the longest run of falling sessions? | Gaps and islands |
-| `monthly_leaders.sql` | Which stocks beat the index each month? | Compounded returns, `rank` |
+| `monthly_leaders.sql` | Which three stocks rose most in each of the last 12 months, and how far ahead of the index? | Compounded returns, `rank` |
 
 ## Query tuning
 
@@ -217,10 +240,10 @@ a laptop. A buffer is one 8 KB page read.
 | `missing_session` rule after a first load | 50.0 s, 2,046,976 buffers | 0.13 s, 2,136 buffers | `ANALYZE` after each load |
 | Newest price of each symbol | 189 ms, 1,286 buffers | 2 ms, 97 buffers | `LATERAL` with `LIMIT 1` instead of `DISTINCT ON` |
 
-The first one was a real problem: the quality step took 40 seconds, and now takes
-0.4. The table had just been filled and had no statistics yet. PostgreSQL expected
-249 rows where there were 68,546, so it chose a plan that compared 100 million
-pairs of rows. The index was fine all along.
+The first one was a real problem: the quality step took 40 seconds on this data, and
+now takes 0.4. The table had just been filled and had no statistics yet. PostgreSQL
+expected 249 rows where there were 68,546, so it chose a plan that compared 100
+million pairs of rows. The index was fine all along.
 
 An index on `trading_date` also helps queries about all stocks on one session, which
 the index on symbol and date cannot serve well.
@@ -231,16 +254,15 @@ the index on symbol and date cannot serve well.
   figures count every loaded stock.
 - `dbt/seeds/basket_changes.csv` is kept by hand. HOSE reviews the basket in
   January and July, and sometimes in between.
-- A public holiday longer than four days, such as Tet, sets off the freshness
-  alert. `VN30_MAX_AGE_DAYS` changes the limit.
-- The 7% limit applies to HOSE. Earlier years had narrower limits, so some
-  breaches from those years are missed. BSR and GVR first traded on UPCOM, where the
-  limit is 15%, so some of their warnings are false.
+- A public holiday longer than four days, such as Tet, fails the freshness
+  check. `VN30_MAX_AGE_DAYS` changes the limit.
+- In earlier years the limits were narrower than today, so some breaches from those
+  years are missed. A warning can also be false: UPCOM measures from the average price
+  of the day before, a first day on an exchange has a wider limit, and after a missing
+  session the move covers more than one day.
 - Neither source is adjusted for splits and dividends. Returns skip the moves beyond
-  7%, but a smaller adjustment still counts as a fall, and the 20-session average
-  mixes prices from before and after a split.
-- The Mendeley file has closing prices only and ends in July 2021.
-- The calendar, reconciliation and market tables are still rebuilt in full. At
-  this size that takes under a second.
+  the limit, but a smaller adjustment still counts as a fall, and the 20-session
+  average mixes prices from before and after a split.
+- The Mendeley file has closing prices only and ends on 29 July 2021.
 - Passwords live in `.env` and Airflow has no login. This setup is for one
   computer, not for a server.
