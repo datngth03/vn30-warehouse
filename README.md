@@ -31,7 +31,7 @@ Every step can be repeated safely.
 
 - **Idempotent loads.** Loading a batch again changes nothing. An audit table
   accounts for every row: read = rejected + duplicate + inserted + updated + unchanged.
-- **Seven quality rules.** Rows with impossible values are held back. Suspicious
+- **Eight quality rules.** Rows with impossible values are held back. Suspicious
   rows, such as a move beyond the 7% HOSE limit, stay in and are flagged.
 - **Reconciliation.** A steady gap between the sources is recognised as dividend
   or split adjustment; a gap on one session is reported as a wrong price.
@@ -99,7 +99,8 @@ docker compose run --rm pipeline ruff check .
    the history of unadjusted stock prices (`CafeF.SolieuGD.Raw.Upto<date>.zip`) and of
    the indices (`CafeF.Index.Upto<date>.zip`) into `data/raw/cafef/`. No account is
    needed. CafeF offers the data for reference only, so do not publish it.
-   The pipeline downloads the sessions after that date itself, one small file a day.
+   The pipeline itself downloads the sessions after that date, one small file a day,
+   and six sessions of January 2023 that the history lacks.
 2. Download the [Mendeley VN30 dataset](https://data.mendeley.com/datasets/gwpms6k9y5)
    (CC BY 4.0) into `data/raw/mendeley/`. Keep one file there and do not edit it.
    `docker compose run --rm pipeline vn30 profile data/raw/mendeley/<file>` describes it.
@@ -125,19 +126,24 @@ come out in VND. If they are off by 1,000, change `SSI_PRICE_SCALE`.
 
 ### What the real data showed
 
-The pipeline loaded 134,158 rows from CafeF and 73,553 from the Mendeley file. The
-first run took 90 seconds on a laptop. A second run took 46 seconds and changed no row.
+The pipeline loaded 134,386 rows from CafeF and 73,553 from the Mendeley file. The
+first run took 96 seconds on a laptop. A second run took 58 seconds and changed no row.
 
 - **The two sources agree on every close they share**, 73,267 in all. Agreement this
   exact suggests that the Mendeley file was taken from CafeF or from the same feed. It
   confirms the restored dates, but it is no independent check of the prices.
 - **297 CafeF rows contradict themselves.** Most have an opening price outside the
   range of the day. They are held back, and the Mendeley close fills 281 of them.
-- **Whole sessions are missing from the CafeF history.** It has the index but almost no
-  stocks on 5, 6, 9, 10, 11 and 12 January 2023 and on 3 February 2025. On 14 August
-  2025 ten stocks are missing. The `missing_session` rule reports all of these.
+- **Whole sessions are missing from the CafeF history.** The `missing_session` rule
+  found the index but almost no stocks on seven days. The daily files fill six of them,
+  5 to 12 January 2023, which cut the warnings from 506 to 278. There is no daily file
+  for 3 February 2025, and the one for 14 August 2025 lacks the same ten stocks.
 - **The index has three sessions that never took place.** The rows for 27 to 29 May
-  2008 repeat the prices and the volume of the day before, and no stock traded.
+  2008 repeat the prices and the volume of the day before, and no stock traded. Now the
+  `repeated_index` rule holds such rows back. The first version also closed the market
+  on 27 March 2009, when only the index was copied and stocks did trade.
+- **Splits looked like losses.** A move beyond the daily limit cannot be a market move,
+  so its return is now left empty. The worst fall of HPG went from 90.5% to 77.1%.
 
 ### The Mendeley dates
 
@@ -199,7 +205,7 @@ docker compose run --rm pipeline vn30 query analysis/max_drawdown.sql
 | --- | --- | --- |
 | `max_drawdown.sql` | How far did each stock fall from its peak, and when did it recover? | Running maximum, `LATERAL` |
 | `losing_streaks.sql` | What was the longest run of falling sessions? | Gaps and islands |
-| `monthly_leaders.sql` | Which stocks beat the index each month? | `DISTINCT ON`, `lag`, `rank` |
+| `monthly_leaders.sql` | Which stocks beat the index each month? | Compounded returns, `rank` |
 
 ## Query tuning
 
@@ -230,10 +236,10 @@ the index on symbol and date cannot serve well.
 - The 7% limit applies to HOSE. Earlier years had narrower limits, so some
   breaches from those years are missed. BSR and GVR first traded on UPCOM, where the
   limit is 15%, so some of their warnings are false.
-- Neither source is adjusted for splits. A split shows as a large fall and a
-  `price_limit_breach` warning, and `max_drawdown.sql` counts it as a loss.
+- Neither source is adjusted for splits and dividends. Returns skip the moves beyond
+  7%, but a smaller adjustment still counts as a fall, and the 20-session average
+  mixes prices from before and after a split.
 - The Mendeley file has closing prices only and ends in July 2021.
-- The three index rows of May 2008 still count as trading sessions.
 - The calendar, reconciliation and market tables are still rebuilt in full. At
   this size that takes under a second.
 - Passwords live in `.env` and Airflow has no login. This setup is for one
