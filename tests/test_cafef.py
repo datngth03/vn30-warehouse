@@ -84,6 +84,31 @@ def test_history_file_is_used_up_to_its_date(raw):
     assert len(session.asked) == 2  # only the session after the history
 
 
+def test_holes_in_the_history_are_filled_from_the_daily_file(raw):
+    day = date(2025, 8, 14)
+    (raw / "CafeF.SolieuGD.Raw.Upto25122026.zip").write_bytes(
+        archive("FPT,20250814,100,100,100,100,1", "VCB,20250813,60,60,60,60,1")
+    )
+    (raw / "CafeF.Index.Upto25122026.zip").write_bytes(
+        archive("VNINDEX,20250814,1,1,1,1600,1")
+    )
+    session = FakeSession(
+        {
+            "CafeF.SolieuGD.Raw.14082025.zip": archive(
+                "FPT,20250814,100,100,100,100,1", "VCB,20250814,61,61,61,61,1"
+            )
+        }
+    )
+    df = cafef.fetch(date(2025, 8, 1), date(2025, 8, 31), session)
+    # Only the missing row is added, and only the session with the hole is asked for.
+    assert sorted(df.loc[df["trading_date"] == day, "symbol"]) == [
+        "FPT",
+        "VCB",
+        "VNINDEX",
+    ]
+    assert session.asked == ["CafeF.SolieuGD.Raw.14082025.zip"]
+
+
 def test_long_period_without_history_is_refused(raw):
     with pytest.raises(ValueError, match="history file"):
         cafef.fetch(date(2020, 1, 1), MONDAY, FakeSession({}))

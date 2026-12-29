@@ -37,6 +37,17 @@ STARTS_ON = {
     "LPB": date(2020, 11, 9),  # a few weeks of 2017, then nothing for three years
     "VPL": date(2025, 5, 13),  # the ticker of another company until 2011
 }
+# The history file lacks most stocks on these sessions; the daily files have them.
+# 3 February 2025 is missing too, but CafeF has no daily file for it.
+HOLES = [
+    date(2023, 1, 5),
+    date(2023, 1, 6),
+    date(2023, 1, 9),
+    date(2023, 1, 10),
+    date(2023, 1, 11),
+    date(2023, 1, 12),
+    date(2025, 8, 14),
+]
 PRICE_SCALE = 1000  # stocks are quoted in thousand VND, indices in points
 MAX_SESSIONS = 40  # more than this is a job for the history file
 MAX_ATTEMPTS = 4
@@ -121,18 +132,35 @@ def download(session: requests.Session, kind: str, day: date) -> bytes | None:
     raise AssertionError("unreachable")
 
 
+def fill_holes(
+    history: pd.DataFrame, start: date, end: date, session: requests.Session
+) -> pd.DataFrame:
+    """The history plus the rows that only the daily files have."""
+    key = ["symbol", "trading_date"]
+    known = pd.MultiIndex.from_frame(history[key])
+    frames = [history]
+    for day in HOLES:
+        if start <= day <= end:
+            content = download(session, KINDS[0], day)
+            if content is not None:
+                extra = read_archive(content, set(history["symbol"]))
+                frames.append(extra[~pd.MultiIndex.from_frame(extra[key]).isin(known)])
+    return pd.concat(frames, ignore_index=True)
+
+
 def fetch(
     start: date, end: date, session: requests.Session | None = None
 ) -> pd.DataFrame:
     symbols = {config.INDEX_SYMBOL, *config.read_symbols(), *OLD_MEMBERS}
+    session = session or requests.Session()
     history = history_files()
     covered_to = min(map(_history_end, history.values())) if len(history) == 2 else None
 
     frames = [pd.DataFrame(columns=COLUMNS)]
     first_download = start
     if covered_to and start <= covered_to:
-        for path in history.values():
-            frames.append(read_archive(path, symbols))
+        rows = pd.concat([read_archive(path, symbols) for path in history.values()])
+        frames.append(fill_holes(rows, start, min(end, covered_to), session))
         first_download = covered_to + timedelta(days=1)
 
     days = [
@@ -145,7 +173,6 @@ def fetch(
             f"{len(days)} sessions are too many to download one by one. Put a newer "
             f"history file in {config.RAW_DIR / 'cafef'}."
         )
-    session = session or requests.Session()
     for day in days:
         for kind in KINDS:
             content = download(session, kind, day)
