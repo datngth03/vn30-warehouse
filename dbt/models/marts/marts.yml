@@ -26,7 +26,9 @@ models:
         data_tests: [unique, not_null]
 
   - name: fct_daily_price
-    description: One row per symbol and trading session. Prices are in VND.
+    description: >
+      One row per symbol and trading session. Prices are in VND. trade_value is
+      close times volume, an estimate of the value traded.
     data_tests:
       - unique_combination:
           arguments:

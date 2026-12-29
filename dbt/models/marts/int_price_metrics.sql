@@ -34,6 +34,7 @@ with prices as (
 returns as (
     select
         p.*,
+        lag(p.trading_date) over symbol_history as previous_session,
         case when i.rule is null
             then p.close / lag(p.close) over symbol_history - 1 end as daily_return
     from prices as p
@@ -55,6 +56,7 @@ metrics as (
         low,
         close,
         volume,
+        previous_session,
         daily_return,
         -- Empty until 20 sessions exist: a shorter average would look like a real one.
         case when count(close) over last_20 = 20

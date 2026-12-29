@@ -74,6 +74,43 @@ def test_price_moves_beyond_the_limit_are_not_returns(warehouse):
     assert all(volatility < 0.03 for _, _, volatility in rows)
 
 
+def test_a_filled_session_is_counted_once(warehouse):
+    """Multiplied up, the returns must lead from the first close to the last one."""
+    rows = warehouse.execute(
+        """SELECT symbol, exp(sum(ln(1 + daily_return::float8))),
+                  (array_agg(close ORDER BY trading_date DESC))[1]
+                      / (array_agg(close ORDER BY trading_date))[1]
+           FROM warehouse.fct_daily_price WHERE symbol <> %s GROUP BY symbol""",
+        (demo.EX_RIGHTS[0],),  # its split has no return
+    ).fetchall()
+    assert len(rows) == 10
+    for symbol, compounded, actual in rows:
+        assert compounded == pytest.approx(float(actual), rel=1e-6), symbol
+
+
+def test_a_return_must_start_at_the_session_before(conn, build):
+    """The second source fills a session, but has no row for the one after it."""
+    symbol, filled = demo.HIGH_BELOW_LOW
+    after = date(2025, 3, 5)
+    second = demo.fetch_b(START, END)
+    second = second[(second["symbol"] != symbol) | (second["trading_date"] != after)]
+    load_batch(conn, "demo_a", "a", demo.fetch_a(START, END))
+    load_batch(conn, "demo_b", "b", second)
+    run_checks(conn)
+    build()
+    rows = conn.execute(
+        """SELECT trading_date, price_source, daily_return IS NOT NULL
+           FROM warehouse.fct_daily_price WHERE symbol = %s AND trading_date >= %s
+           ORDER BY trading_date LIMIT 3""",
+        (symbol, filled),
+    ).fetchall()
+    assert rows == [
+        (filled, "demo_b", True),
+        (after, "demo_a", False),
+        (date(2025, 3, 6), "demo_a", True),
+    ]
+
+
 def test_a_wrong_index_price_does_not_close_the_market(conn, build):
     df = demo.fetch_a(START, END)
     day = date(2025, 3, 14)
