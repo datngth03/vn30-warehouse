@@ -38,7 +38,7 @@ STARTS_ON = {
     "VPL": date(2025, 5, 13),  # the ticker of another company until 2011
 }
 # The history file lacks most stocks on these sessions; the daily files have them.
-# 3 February 2025 is missing too, but CafeF has no daily file for it.
+# 3 February 2025 has no daily file, and the one of 14 August 2025 has the same gap.
 HOLES = [
     date(2023, 1, 5),
     date(2023, 1, 6),
@@ -46,7 +46,6 @@ HOLES = [
     date(2023, 1, 10),
     date(2023, 1, 11),
     date(2023, 1, 12),
-    date(2025, 8, 14),
 ]
 PRICE_SCALE = 1000  # stocks are quoted in thousand VND, indices in points
 MAX_SESSIONS = 40  # more than this is a job for the history file
@@ -138,13 +137,18 @@ def fill_holes(
     """The history plus the rows that only the daily files have."""
     key = ["symbol", "trading_date"]
     known = pd.MultiIndex.from_frame(history[key])
+    first_day = history.groupby("symbol")["trading_date"].min()
     frames = [history]
     for day in HOLES:
         if start <= day <= end:
             content = download(session, KINDS[0], day)
             if content is not None:
                 extra = read_archive(content, set(history["symbol"]))
-                frames.append(extra[~pd.MultiIndex.from_frame(extra[key]).isin(known)])
+                # A stock may trade elsewhere before its history here starts. Those
+                # rows would turn all the time in between into missing sessions.
+                has_started = extra["symbol"].map(first_day) <= extra["trading_date"]
+                is_known = pd.MultiIndex.from_frame(extra[key]).isin(known)
+                frames.append(extra[has_started & ~is_known])
     return pd.concat(frames, ignore_index=True)
 
 
