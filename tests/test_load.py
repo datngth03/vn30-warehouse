@@ -1,6 +1,8 @@
 from datetime import date
 
 import pandas as pd
+import pytest
+from psycopg.errors import CheckViolation
 
 from vn30.lake import COLUMNS
 from vn30.load import LoadResult, load_batch
@@ -41,6 +43,21 @@ def test_duplicate_keeps_last_row_and_is_reported(conn):
 def test_row_without_a_date_is_counted_as_rejected(conn):
     df = prices(["FPT", None, 10, 12, 9, 11, 100], ["VCB", DAY, 10, 12, 9, 11, 100])
     assert load_batch(conn, "s", "b", df) == LoadResult(2, 1, 0, 1, 0, 0)
+
+
+def test_a_lost_row_stops_the_load(conn):
+    df = prices(["FPT", DAY, 10, 12, 9, 11, 100], ["VCB", DAY, 10, 12, 9, 11, 100])
+    with conn.transaction(force_rollback=True):
+        conn.execute(
+            """CREATE FUNCTION pg_temp.lose_vcb() RETURNS trigger LANGUAGE plpgsql AS
+               'BEGIN IF NEW.symbol = ''VCB'' THEN RETURN NULL; END IF; RETURN NEW; END';
+               CREATE TRIGGER lose_vcb BEFORE INSERT ON staging.daily_price
+               FOR EACH ROW EXECUTE FUNCTION pg_temp.lose_vcb()"""
+        )
+        with pytest.raises(CheckViolation, match="rows_accounted_for"):
+            load_batch(conn, "s", "b", df)
+    # The whole load is undone, so running it again starts clean.
+    assert load_batch(conn, "s", "b", df).inserted == 2
 
 
 def test_empty_batch_loads(conn):

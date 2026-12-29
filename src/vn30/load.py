@@ -9,6 +9,8 @@ from vn30.lake import COLUMNS
 
 KEY = ["symbol", "trading_date"]
 
+# The last count reads the table as it was before the insert. It is counted, not
+# worked out from the other numbers, so a row that gets lost breaks the total.
 UPSERT = """
 WITH written AS (
     INSERT INTO staging.daily_price AS t
@@ -23,7 +25,14 @@ WITH written AS (
           (EXCLUDED.open, EXCLUDED.high, EXCLUDED.low, EXCLUDED.close, EXCLUDED.volume)
     RETURNING (xmax = 0) AS is_insert  -- xmax is 0 only for brand new rows
 )
-SELECT count(*) FILTER (WHERE is_insert), count(*) FILTER (WHERE NOT is_insert)
+SELECT count(*) FILTER (WHERE is_insert),
+       count(*) FILTER (WHERE NOT is_insert),
+       (SELECT count(*)
+        FROM incoming AS n
+        JOIN staging.daily_price AS t USING (symbol, trading_date)
+        WHERE t.source = %(source)s
+          AND (t.open, t.high, t.low, t.close, t.volume)
+              IS NOT DISTINCT FROM (n.open, n.high, n.low, n.close, n.volume))
 FROM written
 """
 
@@ -63,7 +72,7 @@ def load_batch(
             for row in unique.astype({"volume": "Int64"}).itertuples(index=False):
                 copy.write_row([_clean(v) for v in row])
         cur.execute(UPSERT, {"source": source})
-        inserted, updated = cur.fetchone()
+        inserted, updated, unchanged = cur.fetchone()
 
         # Replace earlier duplicate reports for these keys with today's.
         cur.execute(
@@ -89,7 +98,7 @@ def load_batch(
             duplicates=int(is_duplicate.sum()),
             inserted=inserted,
             updated=updated,
-            unchanged=len(unique) - inserted - updated,
+            unchanged=unchanged,
         )
         cur.execute(
             """INSERT INTO quality.load_audit
