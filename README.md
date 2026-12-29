@@ -4,10 +4,11 @@ A daily data pipeline for the VN30 stocks and the VN-Index. It loads prices from
 two sources, checks them against the rules of the Vietnamese market, reconciles
 the two sources and serves a dashboard.
 
-**Status:** the demo and the screenshots use synthetic data. The Mendeley file
-works after its [broken dates are restored](#the-mendeley-dates). The SSI connector
-is written from the public documentation and has not yet run against the real API,
-so the two real sources have not been reconciled yet.
+**Status:** it has run on real prices from 28 July 2000 to 25 December 2026, with
+CafeF as the main source and a Mendeley dataset as the second one. See
+[what the real data showed](#what-the-real-data-showed). The demo and the screenshots
+use synthetic data. A connector for the SSI API is written from the public
+documentation and has not yet run against the real API.
 
 ![Data quality page, demo data](docs/images/data-quality.png)
 
@@ -15,7 +16,7 @@ so the two real sources have not been reconciled yet.
 
 ```mermaid
 flowchart LR
-    A[SSI API<br>Mendeley file] --> B[Data lake<br>Parquet batches]
+    A[CafeF files<br>Mendeley file] --> B[Data lake<br>Parquet batches]
     B --> C[staging<br>PostgreSQL]
     C --> D{Quality rules}
     D -- error --> E[quarantine]
@@ -93,22 +94,49 @@ docker compose run --rm pipeline ruff check .
 
 ## Use real data
 
-1. Download the [Mendeley VN30 dataset](https://data.mendeley.com/datasets/gwpms6k9y5)
+1. From the [CafeF data page](https://cafef.vn/du-lieu/du-lieu-download.chn), download
+   the history of unadjusted stock prices (`CafeF.SolieuGD.Raw.Upto<date>.zip`) and of
+   the indices (`CafeF.Index.Upto<date>.zip`) into `data/raw/cafef/`. No account is
+   needed. CafeF offers the data for reference only, so do not publish it.
+   The pipeline downloads the sessions after that date itself, one small file a day.
+2. Download the [Mendeley VN30 dataset](https://data.mendeley.com/datasets/gwpms6k9y5)
    (CC BY 4.0) into `data/raw/mendeley/`. Keep one file there and do not edit it.
-2. Look at it with `docker compose run --rm pipeline vn30 profile data/raw/mendeley/<file>`.
-3. Try the Mendeley file alone, in a database of its own:
+   `docker compose run --rm pipeline vn30 profile data/raw/mendeley/<file>` describes it.
+3. Run both in a database of their own, so the demo stays as it is:
 
    ```bash
-   docker compose exec postgres createdb -U vn30 vn30_mendeley
-   docker compose run --rm -e POSTGRES_DB=vn30_mendeley \
-     -e VN30_PRIMARY_SOURCE=mendeley -e VN30_SECONDARY_SOURCE= \
-     pipeline vn30 run --from 2000-10-09 --to 2021-07-29
+   docker compose exec postgres createdb -U vn30 vn30_real
+   docker compose run --rm -e POSTGRES_DB=vn30_real \
+     -e VN30_PRIMARY_SOURCE=cafef -e VN30_SECONDARY_SOURCE=mendeley \
+     pipeline vn30 run --from 2000-07-28 --to 2026-12-25
    ```
 
-4. Put your [SSI API](https://developers.ssi.com.vn/docs/getting-started/first-api-call)
-   key and secret in `.env`, and set the sources to `ssi` and `mendeley`.
-5. Load one month first and check the price unit. Prices must end up in VND.
-   If they are off by 1,000, change `SSI_PRICE_SCALE` or `MENDELEY_PRICE_SCALE`.
+4. Point the dashboard at that database:
+
+   ```bash
+   docker compose exec -e POSTGRES_DB=vn30_real superset python /app/build_dashboard.py
+   ```
+
+To try the SSI connector, put an
+[SSI API](https://developers.ssi.com.vn/docs/getting-started/first-api-call) key and
+secret in `.env` and use `ssi` as a source. Load one month first and check that prices
+come out in VND. If they are off by 1,000, change `SSI_PRICE_SCALE`.
+
+### What the real data showed
+
+The pipeline loaded 134,158 rows from CafeF and 73,553 from the Mendeley file. The
+first run took 90 seconds on a laptop. A second run took 46 seconds and changed no row.
+
+- **The two sources agree on every close they share**, 73,267 in all. Agreement this
+  exact suggests that the Mendeley file was taken from CafeF or from the same feed. It
+  confirms the restored dates, but it is no independent check of the prices.
+- **297 CafeF rows contradict themselves.** Most have an opening price outside the
+  range of the day. They are held back, and the Mendeley close fills 281 of them.
+- **Whole sessions are missing from the CafeF history.** It has the index but almost no
+  stocks on 5, 6, 9, 10, 11 and 12 January 2023 and on 3 February 2025. On 14 August
+  2025 ten stocks are missing. The `missing_session` rule reports all of these.
+- **The index has three sessions that never took place.** The rows for 27 to 29 May
+  2008 repeat the prices and the volume of the day before, and no stock traded.
 
 ### The Mendeley dates
 
@@ -131,8 +159,11 @@ authors.** The evidence for it:
   [5 February 2018](https://vietnamfinance.vn/tu-ngay-thu-hai-den-toi-nhin-lai-nhung-phien-giam-lich-su-cua-vn-index-d15307.html)
   (−56.33).
 
-The stock prices themselves have not been compared with SSI. The load stops if the
-stocks no longer agree on the index, or if sessions have several different prices.
+- CafeF has the same close for 68,511 of the 68,516 rows and no price for the other
+  five. When the dates are moved by a single session, only 29% still agree.
+
+The load stops if the stocks no longer agree on the index, or if sessions have
+several different prices.
 
 ## Upgrade an existing database
 
@@ -196,9 +227,12 @@ the index on symbol and date cannot serve well.
 - A public holiday longer than four days, such as Tet, sets off the freshness
   alert. `VN30_MAX_AGE_DAYS` changes the limit.
 - The 7% limit applies to HOSE. Earlier years had narrower limits, so some
-  breaches from those years are missed.
-- The Mendeley file has closing prices only, ends in July 2021 and is not adjusted
-  for splits. A split shows as a large fall and a `price_limit_breach` warning.
+  breaches from those years are missed. BSR and GVR first traded on UPCOM, where the
+  limit is 15%, so some of their warnings are false.
+- Neither source is adjusted for splits. A split shows as a large fall and a
+  `price_limit_breach` warning, and `max_drawdown.sql` counts it as a loss.
+- The Mendeley file has closing prices only and ends in July 2021.
+- The three index rows of May 2008 still count as trading sessions.
 - The calendar, reconciliation and market tables are still rebuilt in full. At
   this size that takes under a second.
 - Passwords live in `.env` and Airflow has no login. This setup is for one
