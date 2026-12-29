@@ -8,13 +8,12 @@ from datetime import date
 
 import pandas as pd
 
-from vn30.sources import cafef, demo, mendeley, ssi
+from vn30.sources import cafef, demo, mendeley
 
 Fetch = Callable[[date, date], pd.DataFrame]
 
 SOURCES: dict[str, Fetch] = {
     "cafef": cafef.fetch,
-    "ssi": ssi.fetch,
     "mendeley": mendeley.fetch,
     "demo_a": demo.fetch_a,
     "demo_b": demo.fetch_b,
