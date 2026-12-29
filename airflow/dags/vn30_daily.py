@@ -1,4 +1,8 @@
-"""Daily run, 18:00 Vietnam time on weekdays, after the market closes.
+"""Daily run for the session of the day before, Tuesday to Saturday at 10:30.
+
+CafeF often updates the file of a session during the night or the next morning, so
+a run on the same evening would miss it. A file that comes later still is picked
+up by the next run, because each run reads a week.
 
 Every task can be repeated safely, so retries and backfills need no cleanup.
 """
@@ -12,7 +16,7 @@ from airflow.sdk import DAG
 from alerts import notify_failure
 
 RUN = "cd /opt/vn30 && source .venv/bin/activate && "
-# Read a week each time, so late corrections from the source are picked up.
+# Read a week each time, so late files and corrections are picked up.
 DAY = "data_interval_end.in_timezone('Asia/Ho_Chi_Minh')"
 WINDOW = (
     f"--from {{{{ {DAY}.subtract(days=6).to_date_string() }}}} "
@@ -26,7 +30,7 @@ SOURCES = [
 
 with DAG(
     dag_id="vn30_daily",
-    schedule="0 18 * * 1-5",
+    schedule="30 10 * * 2-6",
     start_date=pendulum.datetime(2025, 1, 1, tz="Asia/Ho_Chi_Minh"),
     catchup=False,
     max_active_runs=1,  # backfills are not counted; vn30 locks for those

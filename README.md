@@ -26,7 +26,8 @@ flowchart LR
     H -- failed --> I[Alert]
 ```
 
-Airflow runs these steps at 18:00 on weekdays. Every step can be repeated safely.
+Airflow runs these steps every morning after a trading day, at 10:30 Vietnam time.
+Every step can be repeated safely.
 
 - **Idempotent loads.** Loading a batch again changes nothing. An audit table
   accounts for every row: read = rejected + duplicate + inserted + updated + unchanged.
