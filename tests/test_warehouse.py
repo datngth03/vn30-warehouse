@@ -58,3 +58,17 @@ def test_moving_average_waits_for_20_sessions(warehouse):
     ).fetchall()
     assert all(ma20 is None for ma20, _ in rows[:19])
     assert all(ma20 == expected for ma20, expected in rows[19:])
+
+
+def test_a_wrong_index_price_does_not_close_the_market(conn, build):
+    df = demo.fetch_a(START, END)
+    day = date(2025, 3, 14)
+    df.loc[(df["symbol"] == "VNINDEX") & (df["trading_date"] == day), "close"] = 0
+    load_batch(conn, "demo_a", "a", df)
+    run_checks(conn)
+    build()
+    is_open = conn.execute(
+        "SELECT is_trading_session FROM warehouse.dim_date WHERE calendar_date = %s",
+        (day,),
+    ).fetchone()[0]
+    assert is_open

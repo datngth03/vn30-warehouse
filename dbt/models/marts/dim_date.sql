@@ -8,9 +8,10 @@ days as (
     from bounds
 ),
 
+-- Rows held back count too: a wrong price still shows the market was open.
 sessions as (
     select distinct trading_date
-    from {{ ref('stg_valid_prices') }}
+    from {{ source('staging', 'daily_price') }}
     where symbol = '{{ var("index_symbol") }}'
 )
 
