@@ -1,6 +1,7 @@
 -- The longest run of falling sessions of each symbol ("gaps and islands").
 -- Inside one run, the session number and the number among falling sessions grow
 -- together, so their difference stays the same and identifies the run.
+-- A session without a return, such as a split, ends the run.
 with sessions as (
     select
         symbol,

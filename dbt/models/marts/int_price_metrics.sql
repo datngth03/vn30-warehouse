@@ -29,12 +29,20 @@ with prices as (
     {% endif %}
 ),
 
+-- A move beyond the daily limit is no market move but a split, a dividend or a
+-- gap in the data. Its return stays empty, so it cannot pass for a real loss.
 returns as (
     select
-        *,
-        close / lag(close) over symbol_history - 1 as daily_return
-    from prices
-    window symbol_history as (partition by source, symbol order by trading_date)
+        p.*,
+        case when i.rule is null
+            then p.close / lag(p.close) over symbol_history - 1 end as daily_return
+    from prices as p
+    left join {{ source('quality', 'issue') }} as i
+        on i.rule = 'price_limit_breach'
+        and i.source = p.source
+        and i.symbol = p.symbol
+        and i.trading_date = p.trading_date
+    window symbol_history as (partition by p.source, p.symbol order by p.trading_date)
 ),
 
 metrics as (
@@ -51,7 +59,7 @@ metrics as (
         -- Empty until 20 sessions exist: a shorter average would look like a real one.
         case when count(close) over last_20 = 20
             then avg(close) over last_20 end as ma20,
-        case when count(daily_return) over last_20 = 20
+        case when count(close) over last_20 = 20 and count(daily_return) over last_20 >= 19
             then stddev_samp(daily_return) over last_20 end as volatility_20d
     from returns
     window last_20 as (

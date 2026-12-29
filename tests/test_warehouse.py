@@ -60,6 +60,20 @@ def test_moving_average_waits_for_20_sessions(warehouse):
     assert all(ma20 == expected for ma20, expected in rows[19:])
 
 
+def test_price_moves_beyond_the_limit_are_not_returns(warehouse):
+    symbol, ex_date = demo.EX_RIGHTS
+    rows = warehouse.execute(
+        """SELECT trading_date, daily_return, volatility_20d
+           FROM warehouse.fct_daily_price WHERE symbol = %s AND trading_date >= %s
+           ORDER BY trading_date LIMIT 2""",
+        (symbol, ex_date),
+    ).fetchall()
+    assert rows[0][:2] == (ex_date, None)
+    assert rows[1][1] is not None
+    # Counted as a loss, the 20% fall would push this above 4%.
+    assert all(volatility < 0.03 for _, _, volatility in rows)
+
+
 def test_a_wrong_index_price_does_not_close_the_market(conn, build):
     df = demo.fetch_a(START, END)
     day = date(2025, 3, 14)

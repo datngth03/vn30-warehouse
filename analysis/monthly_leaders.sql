@@ -1,19 +1,12 @@
 -- The three best stocks of each of the last 12 months, against the index.
-with month_ends as (
-    select distinct on (symbol, date_trunc('month', trading_date))
-        symbol,
-        date_trunc('month', trading_date)::date as month,
-        close
-    from warehouse.fct_daily_price
-    order by symbol, date_trunc('month', trading_date), trading_date desc
-),
-
-returns as (
+-- Daily returns are multiplied up, so a split inside the month does no harm.
+with returns as (
     select
         symbol,
-        month,
-        close / lag(close) over (partition by symbol order by month) - 1 as return
-    from month_ends
+        date_trunc('month', trading_date)::date as month,
+        exp(sum(ln(1 + daily_return::float8))) - 1 as return
+    from warehouse.fct_daily_price
+    group by symbol, date_trunc('month', trading_date)
 ),
 
 ranked as (
@@ -32,8 +25,8 @@ select
     month,
     place,
     symbol,
-    round(return * 100, 1) as return_pct,
-    round((return - index_return) * 100, 1) as points_above_index
+    round((return * 100)::numeric, 1) as return_pct,
+    round(((return - index_return) * 100)::numeric, 1) as points_above_index
 from ranked
 where place <= 3
     and month > (select max(month) from ranked) - interval '12 months'

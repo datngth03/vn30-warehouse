@@ -11,8 +11,11 @@ CLOSES = {
     # Falls from 120 to 60 over three sessions in a row, back above 120 at the end.
     "FPT": [100, 120, 90, 80, 60, 130],
     "VCB": [100, 110, 99, 105, 104, 110],
+    # Split in two on the second day, then a fall of 10% that is never recovered.
+    "HPG": [100, 50, 50, 45, 46, 49],
     "VNINDEX": [1000, 1010, 1020, 1030, 1040, 1144],
 }
+SPLIT = ("HPG", 1)
 DAYS = [
     date(2025, 1, 2),
     date(2025, 1, 31),
@@ -39,6 +42,8 @@ def run(conn):
             (symbol, symbol),
         )
         returns = [None, *(b / a - 1 for a, b in pairwise(closes))]
+        if symbol == SPLIT[0]:
+            returns[SPLIT[1]] = None  # as the warehouse leaves it
         for row in zip(DAYS, closes, returns, strict=True):
             conn.execute(
                 "INSERT INTO warehouse.fct_daily_price VALUES (%s, %s, %s, %s)",
@@ -51,6 +56,7 @@ def run(conn):
 def test_max_drawdown(run):
     assert run("max_drawdown") == [
         ("FPT", -50, date(2025, 2, 28), date(2025, 3, 31)),
+        ("HPG", -10, date(2025, 2, 4), None),
         ("VCB", -10, date(2025, 2, 3), date(2025, 3, 31)),
     ]
 
@@ -58,6 +64,7 @@ def test_max_drawdown(run):
 def test_losing_streaks(run):
     assert run("losing_streaks") == [
         ("FPT", 3, date(2025, 2, 3), date(2025, 2, 28), -50),
+        ("HPG", 1, date(2025, 2, 4), date(2025, 2, 4), -10),
         ("VCB", 1, date(2025, 2, 3), date(2025, 2, 3), -10),
     ]
 
@@ -71,4 +78,4 @@ def test_monthly_leaders(run):
 
 def test_fast_query_returns_the_same_rows(run):
     assert run("latest_price_fast") == run("latest_price_slow")
-    assert len(run("latest_price_fast")) == 3
+    assert len(run("latest_price_fast")) == 4
