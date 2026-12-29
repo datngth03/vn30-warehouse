@@ -1,5 +1,8 @@
 from datetime import date
 
+import pandas as pd
+
+from vn30.lake import COLUMNS
 from vn30.load import load_batch
 from vn30.quality import run_checks
 from vn30.sources import demo
@@ -33,3 +36,24 @@ def test_clean_feed_has_no_issues(conn):
 def test_running_twice_gives_the_same_result(conn):
     load_batch(conn, "demo_a", "b", demo.fetch_a(START, END))
     assert run_checks(conn) == run_checks(conn)
+
+
+def test_repeated_index_rows_are_not_sessions(conn):
+    """Seen in the real feed: HOSE was closed on 27 to 29 May 2008."""
+    index = [420.51, 420.51, 420.51, 420.51, 1_486_410]
+    stock = [50_000, 50_000, 50_000, 50_000, 1_000]
+    rows = [
+        ["VNINDEX", date(2008, 5, 26), *index],
+        ["VNINDEX", date(2008, 5, 27), *index],
+        ["VNINDEX", date(2008, 5, 28), *index],
+        ["VNINDEX", date(2008, 5, 30), 415.0, 416.0, 414.0, 415.5, 2_000_000],
+        ["FPT", date(2008, 5, 26), *stock],
+        ["FPT", date(2008, 5, 30), *stock],  # the same numbers can happen to a stock
+    ]
+    load_batch(conn, "demo_a", "b", pd.DataFrame(rows, columns=COLUMNS))
+    run_checks(conn)
+    found = conn.execute("SELECT rule, trading_date FROM quality.issue ORDER BY 2")
+    assert found.fetchall() == [
+        ("repeated_index", date(2008, 5, 27)),
+        ("repeated_index", date(2008, 5, 28)),
+    ]

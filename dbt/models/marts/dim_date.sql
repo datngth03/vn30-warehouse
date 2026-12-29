@@ -9,10 +9,25 @@ days as (
 ),
 
 -- Rows held back count too: a wrong price still shows the market was open.
+-- A copy of the row before does not, unless stocks traded on that day.
 sessions as (
-    select distinct trading_date
-    from {{ source('staging', 'daily_price') }}
-    where symbol = '{{ var("index_symbol") }}'
+    select distinct p.trading_date
+    from {{ source('staging', 'daily_price') }} as p
+    where p.symbol = '{{ var("index_symbol") }}'
+        and not exists (
+            select 1
+            from {{ source('quality', 'issue') }} as i
+            where i.rule = 'repeated_index'
+                and i.source = p.source
+                and i.trading_date = p.trading_date
+                and not exists (
+                    select 1
+                    from {{ source('staging', 'daily_price') }} as stock
+                    where stock.source = i.source
+                        and stock.symbol <> i.symbol
+                        and stock.trading_date = i.trading_date
+                )
+        )
 )
 
 select

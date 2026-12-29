@@ -53,6 +53,20 @@ RULES = [
            FROM staging.daily_price WHERE volume < 0""",
     ),
     Rule(
+        # Some feeds repeat the last index row on days when HOSE could not open.
+        # The same volume twice in a row is no coincidence for a whole market.
+        "repeated_index",
+        "error",
+        """SELECT source, symbol, trading_date, 'copy of the session before'
+           FROM (
+               SELECT *, (open, high, low, close, volume) = lag(
+                             (open, high, low, close, volume)
+                         ) OVER (PARTITION BY source ORDER BY trading_date) AS is_copy
+               FROM staging.daily_price WHERE symbol = %(index)s AND volume > 0
+           ) AS i
+           WHERE is_copy""",
+    ),
+    Rule(
         "price_limit_breach",
         "warning",
         """WITH valid AS (
@@ -77,7 +91,8 @@ RULES = [
     ),
     Rule(
         # The index trades every session, so its dates are the market calendar.
-        # That avoids false alarms on public holidays.
+        # That avoids false alarms on public holidays. A repeated row does
+        # not count, unless stocks traded and only the index is wrong.
         "missing_session",
         "warning",
         """WITH span AS (
@@ -94,7 +109,17 @@ RULES = [
            LEFT JOIN staging.daily_price AS p
              ON p.source = s.source AND p.symbol = s.symbol
             AND p.trading_date = c.trading_date
-           WHERE p.symbol IS NULL""",
+           WHERE p.symbol IS NULL
+             AND NOT EXISTS (
+                 SELECT 1 FROM quality.issue AS i
+                 WHERE i.rule = 'repeated_index' AND i.source = c.source
+                   AND i.trading_date = c.trading_date
+                   AND NOT EXISTS (
+                       SELECT 1 FROM staging.daily_price AS stock
+                       WHERE stock.source = i.source AND stock.symbol <> i.symbol
+                         AND stock.trading_date = i.trading_date
+                   )
+             )""",
     ),
 ]
 

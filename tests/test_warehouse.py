@@ -86,3 +86,28 @@ def test_a_wrong_index_price_does_not_close_the_market(conn, build):
         (day,),
     ).fetchone()[0]
     assert is_open
+
+
+def test_a_copied_index_row_closes_the_market_only_without_stocks(conn, build):
+    """Both seen in the real feed: 27 March 2009 and 27 to 29 May 2008."""
+    df = demo.fetch_a(START, END)
+    prices = ["open", "high", "low", "close", "volume"]
+    index = df[df["symbol"] == "VNINDEX"].sort_values("trading_date").index
+    traded, closed = df.loc[index[[30, 40]], "trading_date"]
+    # The demo index has a close only. Real rows are complete.
+    for name in ["open", "high", "low"]:
+        df.loc[index, name] = df.loc[index, "close"]
+    df.loc[index, "volume"] = range(1_000, 1_000 + len(index))
+    for n in (30, 40):
+        df.loc[index[n], prices] = df.loc[index[n - 1], prices]
+    df = df[(df["symbol"] == "VNINDEX") | (df["trading_date"] != closed)]
+    load_batch(conn, "demo_a", "a", df)
+    run_checks(conn)
+    build()
+    is_open = dict(
+        conn.execute(
+            "SELECT calendar_date, is_trading_session FROM warehouse.dim_date"
+        ).fetchall()
+    )
+    assert is_open[traded]
+    assert not is_open[closed]
