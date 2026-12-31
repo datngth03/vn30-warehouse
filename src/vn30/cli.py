@@ -34,6 +34,24 @@ REPORT = {
 # Read a week again each time, so late files and corrections are picked up.
 LOOKBACK = timedelta(days=6)
 
+# Airflow retries add rows, so only the last attempt of a step decides.
+RUNS = """
+WITH attempts AS (
+    SELECT *, row_number() OVER (
+        PARTITION BY run_id, step, source ORDER BY id DESC) = 1 AS is_last
+    FROM ops.step_run
+)
+SELECT run_id, min(started_at),
+       extract(epoch FROM max(finished_at) - min(started_at)),
+       CASE WHEN bool_or(is_last AND status = 'failed') THEN 'failed'
+            WHEN bool_or(is_last AND status = 'running') THEN 'running'
+            ELSE 'success' END,
+       string_agg(concat_ws(' ', step, source), ', ' ORDER BY id)
+           FILTER (WHERE is_last AND status = 'failed'),
+       count(*) FILTER (WHERE status = 'failed')
+FROM attempts GROUP BY run_id ORDER BY max(id) DESC LIMIT 10
+"""
+
 WRITER_LOCK = 3030  # any fixed number, shared by every step that writes
 
 
@@ -149,6 +167,14 @@ def status() -> None:
             print(
                 f"  {started:%Y-%m-%d %H:%M} {name:<10}{source or '':<10}{state:<9}"
                 f"{seconds or 0:>7} s {count if count is not None else '-':>8} rows  {error or ''}"
+            )
+        print("\nLast 10 runs")
+        for run_name, started, seconds, state, failed_steps, failures in conn.execute(
+            RUNS
+        ):
+            print(
+                f"  {started:%Y-%m-%d %H:%M} {state:<9}{seconds or 0:>7.1f} s "
+                f"{failures:>2} failed attempt(s)  {run_name}  {failed_steps or ''}".rstrip()
             )
         print("\nLast result of each check")
         for name, source, passed, detail in conn.execute(

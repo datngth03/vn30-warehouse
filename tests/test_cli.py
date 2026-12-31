@@ -1,9 +1,10 @@
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 import pytest
 
-from vn30 import cli
+from vn30 import cli, runlog, warehouse
 from vn30.lake import newest_batch, write_batch
 from vn30.sources import demo
 
@@ -24,6 +25,61 @@ def test_overlapping_runs_wait_for_each_other(conn, scratch_dsn, monkeypatch, tm
     assert conn.execute("SELECT count(*) FROM quality.load_audit").fetchone()[0] == 8
     duplicates = "SELECT count(*) FROM quality.issue WHERE rule = 'duplicate_key'"
     assert conn.execute(duplicates).fetchone()[0] == 1
+
+
+def test_a_run_that_failed_half_way_can_be_repeated(
+    conn, build, scratch_dsn, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setattr(cli.config, "database_dsn", lambda: scratch_dsn)
+    monkeypatch.setattr(cli.config, "LAKE_DIR", tmp_path)
+    monkeypatch.setattr(runlog, "run_id", lambda: name)
+    prices = "SELECT * FROM staging.daily_price ORDER BY source, symbol, trading_date"
+    facts = (
+        "SELECT f.* FROM warehouse.fct_daily_price AS f ORDER BY symbol, trading_date"
+    )
+
+    name = "good run"
+    cli.run(START, date(2025, 3, 3))
+    before = conn.execute(facts).fetchall()
+
+    name = "bad run"
+    with monkeypatch.context() as broken:
+        broken.setattr(warehouse.subprocess, "run", failing_dbt)
+        with pytest.raises(subprocess.CalledProcessError):
+            cli.run(START, END)
+    loaded = conn.execute(prices).fetchall()
+    assert conn.execute(facts).fetchall() == before  # still there for the readers
+    capsys.readouterr()
+    cli.status()
+    runs = capsys.readouterr().out.split("Last 10 runs")[1].splitlines()[1:3]
+    assert "failed" in runs[0] and runs[0].endswith("bad run  transform")
+    assert "success" in runs[1] and runs[1].endswith("good run")
+
+    name = "repeated run"
+    cli.run(START, END)
+    assert conn.execute(prices).fetchall() == loaded  # nothing twice, nothing rewritten
+    repeated = conn.execute(facts).fetchall()
+    assert len(repeated) > len(before)
+    build(full_refresh=True)
+    assert conn.execute(facts).fetchall() == repeated
+
+
+def failing_dbt(command, check):
+    raise subprocess.CalledProcessError(1, command)
+
+
+def test_a_retry_that_worked_does_not_make_the_run_a_failure(
+    conn, scratch_dsn, monkeypatch, capsys
+):
+    monkeypatch.setattr(cli.config, "database_dsn", lambda: scratch_dsn)
+    monkeypatch.setattr(runlog, "run_id", lambda: "one run")
+    with pytest.raises(OSError), runlog.step("extract", "demo_a"):
+        raise OSError("no connection")
+    with runlog.step("extract", "demo_a"):
+        pass
+    cli.status()
+    line = capsys.readouterr().out.split("Last 10 runs")[1].splitlines()[1]
+    assert "success" in line and "1 failed attempt(s)" in line
 
 
 def test_a_long_stop_leaves_no_gap(conn, scratch_dsn, monkeypatch, tmp_path):
