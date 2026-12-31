@@ -29,6 +29,10 @@ CREATE TABLE IF NOT EXISTS quality.load_audit (
         CHECK (rows_read = rejected + duplicates + inserted + updated + unchanged)
 );
 
+-- Added later, so older loads have none. A price and its load share the same loaded_at,
+-- which leads from any price to the batch file and the run that last wrote it.
+ALTER TABLE quality.load_audit ADD COLUMN IF NOT EXISTS run_id text;
+
 -- The rows held back from the warehouse, next to the reason.
 CREATE OR REPLACE VIEW quality.quarantine AS
 SELECT p.*, i.rule, i.detail

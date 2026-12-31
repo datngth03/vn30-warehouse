@@ -6,6 +6,7 @@ import pandas as pd
 import psycopg
 
 from vn30.lake import COLUMNS
+from vn30.runlog import run_id
 
 KEY = ["symbol", "trading_date"]
 
@@ -102,10 +103,10 @@ def load_batch(
         )
         cur.execute(
             """INSERT INTO quality.load_audit
-                   (source, batch, rows_read, rejected, duplicates,
+                   (run_id, source, batch, rows_read, rejected, duplicates,
                     inserted, updated, unchanged)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
-            (source, batch, *astuple(result)),
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+            (run_id(), source, batch, *astuple(result)),
         )
         # Autovacuum has not seen the new rows yet. Without fresh statistics the
         # planner expects a small table and the next step can take a minute.

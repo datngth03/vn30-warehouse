@@ -60,6 +60,23 @@ def test_a_lost_row_stops_the_load(conn):
     assert load_batch(conn, "s", "b", df).inserted == 2
 
 
+def test_a_price_leads_to_the_run_that_wrote_it(conn, monkeypatch):
+    for run, close in [("first", 11), ("second", 10)]:
+        monkeypatch.setattr("vn30.load.run_id", lambda run=run: run)
+        rows = [["FPT", DAY, 10, 12, 9, close, 100], ["VCB", DAY, 10, 12, 9, 11, 100]]
+        load_batch(conn, "s", f"{run}.parquet", prices(*rows))
+    found = conn.execute(
+        """SELECT p.symbol, a.run_id, a.batch
+           FROM staging.daily_price AS p
+           JOIN quality.load_audit AS a USING (source, loaded_at) ORDER BY 1"""
+    ).fetchall()
+    # Only FPT changed in the second load.
+    assert found == [
+        ("FPT", "second", "second.parquet"),
+        ("VCB", "first", "first.parquet"),
+    ]
+
+
 def test_empty_batch_loads(conn):
     assert load_batch(conn, "s", "b", prices()) == LoadResult(0, 0, 0, 0, 0, 0)
 
