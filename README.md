@@ -29,10 +29,15 @@ flowchart LR
 An Airflow DAG runs these steps in order. Every step can be repeated safely.
 
 - **Automatic price collection.** The history comes from files downloaded once by
-  hand; the pipeline fetches later sessions from CafeF itself. The DAG reads the last
-  seven days each time, so late files and corrections are picked up.
+  hand; the pipeline fetches later sessions from CafeF itself. A timeout or an overloaded
+  server is tried again with longer and longer waits.
+- **Catching up.** The DAG, like `vn30 extract` without `--from`, reads from a week before
+  the newest session it has. Late files and corrections are picked up, and a long stop
+  leaves no gap.
 - **Data lake.** Each extract is saved as one Parquet file per source and period, with
-  our stocks picked and prices in VND. The downloaded history stays as it is in `data/raw`.
+  our stocks picked and prices in VND. The originals stay unchanged: the history in
+  `data/raw`, and every session file in the lake, with each corrected version next to the
+  first. A file fetched a week or more after its session is final and is not asked for again.
 - **Idempotent loads.** Loading a batch again changes nothing. An audit table
   accounts for every row: read = rejected + duplicate + inserted + updated + unchanged.
   Each part is counted on its own, so a load that loses a row fails and is undone.
@@ -55,8 +60,8 @@ An Airflow DAG runs these steps in order. Every step can be repeated safely.
 - **VN30 membership over time (SCD type 2).** Prices from 2024 are read with the
   basket of 2024. The history covers every change since 2024-02-05, with sources.
 - **Monitoring.** Each step records its duration, row count and error, and
-  `vn30 status` prints the last run. If the main source is old or incomplete, the run
-  is marked as failed and the reason is logged.
+  `vn30 status` prints the last ten runs and the step that failed. If the main source is
+  old or incomplete, the run is marked as failed and the reason is logged.
 - **Dashboard as code.** A script builds the Superset dashboard with three tabs: the
   market, one symbol and data quality. Running it again updates the same dashboard.
 - **Analysis queries.** SQL files for drawdowns, losing streaks and monthly leaders, run
@@ -195,9 +200,50 @@ authors.** The evidence for it:
 The load stops if the stocks no longer agree on the index, or if sessions have
 several different prices.
 
+## When a run fails
+
+`vn30 status` shows which step failed and why. Every step can be repeated, so after the
+cause is gone, the same command finishes the work.
+
+| What happened | What the pipeline does | What to do |
+| --- | --- | --- |
+| CafeF is slow or overloaded | Tries four times, then the extract fails | Run it again later |
+| dbt fails after the load | Prices stay loaded, the warehouse keeps its old rows | Fix the model, run it again |
+| The computer was off for weeks | The next DAG run reads from a week before the newest session | Nothing. Above 40 weekdays, add a newer history file |
+| A past price was wrong | A repeated load updates only the rows that changed | `vn30 extract` and `vn30 load` with `--from` and `--to`, then `vn30 quality` and `vn30 transform` |
+| The file has other column names | The extract stops and names the missing columns | Adapt `HEADERS` in `cafef.py` |
+
+## Where a number comes from
+
+```mermaid
+flowchart LR
+    O[Original files] --> P[Parquet batch] --> S[staging.daily_price]
+    S --> V[stg_valid_prices]
+    Q[quality.issue] --> V
+    V --> M[int_price_metrics]
+    M --> F[fct_daily_price]
+    M --> R[fct_reconciliation]
+    V --> D[dim_symbol<br>dim_date]
+    B[basket_changes] --> D
+    D --> F
+    F --> K[rpt_market_daily]
+```
+
+A price and the load that last wrote it have the same `loaded_at`. This leads from any
+price to its batch file and to the run in `ops.step_run`:
+
+```sql
+SELECT p.close, a.batch, a.run_id
+FROM staging.daily_price AS p
+JOIN quality.load_audit AS a USING (source, loaded_at)
+WHERE p.source = 'demo_a' AND p.symbol = 'DEMO01' AND p.trading_date = '2025-04-01';
+```
+
+Loads from before this was added have no `run_id`.
+
 ## Upgrade an existing database
 
-`vn30 run` and the Airflow DAG create any missing table themselves, so existing
+`vn30 run` and the Airflow DAG add any missing table or column themselves, so existing
 data stays. The first build after an upgrade is a full one.
 
 ## Data model
@@ -206,7 +252,7 @@ data stays. The first build after an upgrade is a full one.
 | --- | --- | --- |
 | `staging.daily_price` | source, symbol, session | Everything loaded, valid or not |
 | `quality.issue` | broken rule | What is wrong and why |
-| `quality.load_audit` | load | Control totals |
+| `quality.load_audit` | load | Control totals, batch file and run |
 | `warehouse.fct_daily_price` | symbol, session | Prices, return, 20-session average and volatility |
 | `warehouse.dim_symbol` | symbol, membership period | VN30 membership over time |
 | `warehouse.dim_date` | calendar day | Calendar with trading sessions |
