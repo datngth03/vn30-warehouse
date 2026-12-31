@@ -2,7 +2,8 @@
 
 CafeF often updates the file of a session during the night or the next morning, so
 a run on the same evening would miss it. A file that comes later still is picked
-up by the next run, because each run reads a week.
+up by the next run, because each run reads again the week before the newest session
+it has. After a long stop, that also reads everything missed in between.
 
 Every task can be repeated safely, so retries and backfills need no cleanup.
 """
@@ -16,12 +17,7 @@ from airflow.sdk import DAG
 from alerts import notify_failure
 
 RUN = "cd /opt/vn30 && source .venv/bin/activate && "
-# Read a week each time, so late files and corrections are picked up.
-DAY = "data_interval_end.in_timezone('Asia/Ho_Chi_Minh')"
-WINDOW = (
-    f"--from {{{{ {DAY}.subtract(days=6).to_date_string() }}}} "
-    f"--to {{{{ {DAY}.to_date_string() }}}}"
-)
+DAY = "{{ data_interval_end.in_timezone('Asia/Ho_Chi_Minh').to_date_string() }}"
 SOURCES = [
     name
     for name in (os.environ["VN30_PRIMARY_SOURCE"], os.getenv("VN30_SECONDARY_SOURCE"))
@@ -49,18 +45,18 @@ with DAG(
     # Old or missing data does not improve by asking again, so no retries.
     monitor = BashOperator(
         task_id="monitor",
-        bash_command=f"{RUN}vn30 monitor --as-of {{{{ {DAY}.to_date_string() }}}}",
+        bash_command=f"{RUN}vn30 monitor --as-of {DAY}",
         retries=0,
     )
 
     for source in SOURCES:
         extract = BashOperator(
             task_id=f"extract_{source}",
-            bash_command=f"{RUN}vn30 extract --source {source} {WINDOW}",
+            bash_command=f"{RUN}vn30 extract --source {source} --to {DAY}",
         )
         load = BashOperator(
             task_id=f"load_{source}",
-            bash_command=f"{RUN}vn30 load --source {source} {WINDOW}",
+            bash_command=f"{RUN}vn30 load --source {source} --to {DAY}",
         )
         prepare >> extract >> load >> quality
     quality >> transform >> [report, monitor]

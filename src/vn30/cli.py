@@ -13,7 +13,7 @@ from pathlib import Path
 import psycopg
 
 from vn30 import config
-from vn30.lake import batch_path, read_batch, write_batch
+from vn30.lake import batch_path, newest_batch, read_batch, write_batch
 from vn30.load import load_batch
 from vn30.monitor import run_monitoring
 from vn30.quality import run_checks
@@ -30,6 +30,9 @@ REPORT = {
                          GROUP BY 1 ORDER BY 2 DESC""",
 }
 
+
+# Read a week again each time, so late files and corrections are picked up.
+LOOKBACK = timedelta(days=6)
 
 WRITER_LOCK = 3030  # any fixed number, shared by every step that writes
 
@@ -54,17 +57,33 @@ def init_db() -> None:
                 conn.execute(path.read_text(encoding="utf-8"))
 
 
-def extract(source: str, start: date, end: date) -> None:
+def catch_up_from(source: str, end: date) -> date:
+    """A week back from the newest session we have, so a long stop leaves no gap."""
+    with psycopg.connect(config.database_dsn()) as conn:
+        (newest,) = conn.execute(
+            """SELECT max(trading_date) FROM staging.daily_price
+               WHERE source = %s AND trading_date <= %s""",
+            (source, end),
+        ).fetchone()
+    return (newest or end) - LOOKBACK
+
+
+def extract(source: str, start: date | None, end: date) -> None:
     with step("extract", source) as current:
+        if start is None:
+            start = catch_up_from(source, end)
+            log.info("reading %s from %s to %s", source, start, end)
         df = SOURCES[source](start, end)
         path = write_batch(df, source, start, end)
         current.row_count = len(df)
         log.info("saved %s", path)
 
 
-def load(source: str, start: date, end: date) -> None:
-    path = batch_path(source, start, end)
+def load(source: str, start: date | None, end: date) -> None:
     with step("load", source) as current, only_writer() as conn:
+        # Without a start, take what extract wrote. Working the start out again would
+        # name another file once the newest session has moved.
+        path = batch_path(source, start, end) if start else newest_batch(source, end)
         result = load_batch(conn, source, path.name, read_batch(path))
         current.row_count = result.inserted + result.updated
         log.info("%s", result)
@@ -178,14 +197,20 @@ def profile(path: Path) -> None:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     dates = argparse.ArgumentParser(add_help=False)
     yesterday = date.today() - timedelta(days=1)
-    dates.add_argument("--from", dest="start", type=date.fromisoformat, required=True)
     dates.add_argument("--to", dest="end", type=date.fromisoformat, default=yesterday)
+    from_date = {"dest": "start", "type": date.fromisoformat}
     one_source = argparse.ArgumentParser(add_help=False, parents=[dates])
     one_source.add_argument("--source", choices=sorted(SOURCES), required=True)
+    one_source.add_argument(
+        "--from", **from_date, help="default: a week before the newest session loaded"
+    )
 
     parser = argparse.ArgumentParser(prog="vn30", description="VN30 data pipeline")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("run", parents=[dates], help="run every step for both sources")
+    run_parser = commands.add_parser(
+        "run", parents=[dates], help="run every step for both sources"
+    )
+    run_parser.add_argument("--from", **from_date, required=True)
     commands.add_parser("extract", parents=[one_source], help="source -> data lake")
     commands.add_parser("load", parents=[one_source], help="data lake -> staging")
     commands.add_parser("quality", help="check staging and record issues")
@@ -212,7 +237,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
 
     args = parser.parse_args(argv)
-    if hasattr(args, "start") and args.start > args.end:
+    if getattr(args, "start", None) and args.start > args.end:
         parser.error("--from must not be after --to")
     return args
 
