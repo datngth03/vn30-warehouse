@@ -166,6 +166,9 @@ def download(session: requests.Session, kind: str, day: date) -> bytes | None:
             retryable = response.status_code == 429 or response.status_code >= 500
             if last_try or not retryable:
                 response.raise_for_status()
+                if not zipfile.is_zipfile(io.BytesIO(response.content)):
+                    # Such as an error page. Saved, it would pass for the final file.
+                    raise ValueError(f"CafeF did not send a zip file for {url}.")
                 save_copy(response.content, kind, day)
                 return response.content
         time.sleep(2**attempt)

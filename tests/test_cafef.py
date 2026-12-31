@@ -143,6 +143,9 @@ def test_rows_of_a_reused_ticker_are_left_out():
     ]
 
 
+GOOD_FILE = archive("VNINDEX,20261225,1,2,1,1700.5,9")
+
+
 class UnreliableSession:
     """Gives one prepared answer after the other: an error, or a status code."""
 
@@ -155,7 +158,7 @@ class UnreliableSession:
             raise answer
         response = requests.Response()
         response.status_code = answer
-        response._content = b"the file"
+        response._content = GOOD_FILE
         return response
 
 
@@ -168,7 +171,7 @@ def waits(monkeypatch):
 
 def test_a_passing_problem_is_tried_again_with_longer_waits(raw, waits):
     session = UnreliableSession(requests.Timeout(), 503, 429, 200)
-    assert cafef.download(session, "Index", FRIDAY) == b"the file"
+    assert cafef.download(session, "Index", FRIDAY) == GOOD_FILE
     assert waits == [2, 4, 8]
 
 
@@ -186,6 +189,16 @@ def test_a_lasting_problem_stops_the_extract(raw, waits, answers, error):
         cafef.download(session, "Index", FRIDAY)
     assert session.answers == []
     assert not (config.LAKE_DIR / "original").exists()
+
+
+def test_an_answer_that_is_not_a_zip_file_is_refused(raw):
+    name = "CafeF.Index.25122026.zip"
+    page = FakeSession({name: b"<html>Under maintenance</html>"})
+    with pytest.raises(ValueError, match=f"did not send a zip file.*{name}"):
+        cafef.download(page, "Index", FRIDAY)
+    assert cafef.saved_copies("Index", FRIDAY) == []
+    good = FakeSession({name: GOOD_FILE})
+    assert cafef.download(good, "Index", FRIDAY) == GOOD_FILE
 
 
 def test_downloads_are_kept_unchanged_with_every_correction(raw):

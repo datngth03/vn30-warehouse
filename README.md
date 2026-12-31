@@ -208,6 +208,7 @@ cause is gone, the same command finishes the work.
 | What happened | What the pipeline does | What to do |
 | --- | --- | --- |
 | CafeF is slow or overloaded | Tries four times, then the extract fails | Run it again later |
+| CafeF sends an error page instead of a zip file | The extract stops and saves nothing | Run it again later |
 | dbt fails after the load | Prices stay loaded, the warehouse keeps its old rows | Fix the model, run it again |
 | The computer was off for weeks | The next DAG run reads from a week before the newest session | Nothing. Above 40 weekdays, add a newer history file |
 | A past price was wrong | A repeated load updates only the rows that changed | `vn30 extract` and `vn30 load` with `--from` and `--to`, then `vn30 quality` and `vn30 transform` |
@@ -244,7 +245,8 @@ Loads from before this was added have no `run_id`.
 ## Upgrade an existing database
 
 `vn30 run` and the Airflow DAG add any missing table or column themselves, so existing
-data stays. The first build after an upgrade is a full one.
+data stays. Before a single step by hand, such as `vn30 load`, run `vn30 init-db` once.
+The first build after an upgrade is a full one.
 
 ## Data model
 
