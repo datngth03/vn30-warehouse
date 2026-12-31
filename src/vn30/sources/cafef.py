@@ -8,6 +8,7 @@ data/raw/cafef; sessions after it are fetched one by one. CafeF gives the data f
 reference only, so it stays out of Git.
 """
 
+import hashlib
 import io
 import time
 import zipfile
@@ -51,6 +52,7 @@ HOLES = [
 PRICE_SCALE = 1000  # stocks are quoted in thousand VND, indices in points
 MAX_SESSIONS = 40  # more than this is a job for the history file
 MAX_ATTEMPTS = 4
+FINAL_AFTER = timedelta(days=7)  # until then CafeF may still correct a file
 SATURDAY = 5
 
 
@@ -111,12 +113,45 @@ def _history_end(path: Path) -> date:
     return date(int(digits[4:8]), int(digits[2:4]), int(digits[:2]))
 
 
+def saved_copies(kind: str, day: date) -> list[Path]:
+    """The downloads of one session file, the last one fetched at the end."""
+    folder = config.LAKE_DIR / "original" / "cafef" / str(day)
+    return sorted(folder.glob(f"CafeF.{kind}.*.zip"), key=lambda p: p.stat().st_mtime)
+
+
+def final_copy(kind: str, day: date) -> Path | None:
+    """The saved file, if it was fetched long enough after the session to be final."""
+    copies = saved_copies(kind, day)
+    if copies:
+        fetched = date.fromtimestamp(copies[-1].stat().st_mtime)
+        if fetched >= day + FINAL_AFTER:
+            return copies[-1]
+    return None
+
+
+def save_copy(content: bytes, kind: str, day: date) -> None:
+    """Keep a download as it came, before anything is read from it.
+
+    The name holds a hash of the content, so a file that CafeF corrects later does
+    not replace the first one. The modification time says when it was last fetched.
+    """
+    digest = hashlib.sha256(content).hexdigest()[:8]
+    folder = config.LAKE_DIR / "original" / "cafef" / str(day)
+    folder.mkdir(parents=True, exist_ok=True)
+    partial = folder / f"{digest}.partial"
+    partial.write_bytes(content)
+    partial.replace(folder / f"CafeF.{kind}.{day:%d%m%Y}.{digest}.zip")
+
+
 def download(session: requests.Session, kind: str, day: date) -> bytes | None:
     """The file of one session, or None when CafeF has none.
 
     Mostly the market was closed, but the file can also be late or missing. A late
-    one is picked up by the next daily runs, because each reads a week.
+    one is picked up by the next daily runs, because each reads at least a week.
     """
+    saved = final_copy(kind, day)
+    if saved is not None:
+        return saved.read_bytes()
     url = f"{BASE_URL}/{day:%Y%m%d}/CafeF.{kind}.{day:%d%m%Y}.zip"
     for attempt in range(1, MAX_ATTEMPTS + 1):
         last_try = attempt == MAX_ATTEMPTS
@@ -131,6 +166,7 @@ def download(session: requests.Session, kind: str, day: date) -> bytes | None:
             retryable = response.status_code == 429 or response.status_code >= 500
             if last_try or not retryable:
                 response.raise_for_status()
+                save_copy(response.content, kind, day)
                 return response.content
         time.sleep(2**attempt)
     raise AssertionError("unreachable")
@@ -177,9 +213,10 @@ def fetch(
         for n in range((end - first_download).days + 1)
     ]
     days = [day for day in days if day.weekday() < SATURDAY]
-    if len(days) > MAX_SESSIONS:
+    missing = [day for day in days if not all(final_copy(k, day) for k in KINDS)]
+    if len(missing) > MAX_SESSIONS:
         raise ValueError(
-            f"{len(days)} sessions are too many to download one by one. Put a newer "
+            f"{len(missing)} sessions are too many to download one by one. Put a newer "
             f"history file in {config.RAW_DIR / 'cafef'}."
         )
     for day in days:

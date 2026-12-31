@@ -1,8 +1,10 @@
 import io
+import os
 import zipfile
-from datetime import date
+from datetime import date, datetime, time, timedelta
 
 import pytest
+import requests
 
 from vn30 import config
 from vn30.sources import cafef
@@ -46,6 +48,7 @@ class FakeResponse:
 @pytest.fixture
 def raw(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "RAW_DIR", tmp_path)
+    monkeypatch.setattr(config, "LAKE_DIR", tmp_path / "lake")
     (tmp_path / "cafef").mkdir()
     return tmp_path / "cafef"
 
@@ -138,3 +141,84 @@ def test_rows_of_a_reused_ticker_are_left_out():
         ["VPL", date(2025, 5, 13)],
         ["FPT", date(2011, 12, 23)],
     ]
+
+
+class UnreliableSession:
+    """Gives one prepared answer after the other: an error, or a status code."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+
+    def get(self, url, timeout):
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        response = requests.Response()
+        response.status_code = answer
+        response._content = b"the file"
+        return response
+
+
+@pytest.fixture
+def waits(monkeypatch):
+    seconds = []
+    monkeypatch.setattr(cafef.time, "sleep", seconds.append)
+    return seconds
+
+
+def test_a_passing_problem_is_tried_again_with_longer_waits(raw, waits):
+    session = UnreliableSession(requests.Timeout(), 503, 429, 200)
+    assert cafef.download(session, "Index", FRIDAY) == b"the file"
+    assert waits == [2, 4, 8]
+
+
+@pytest.mark.parametrize(
+    ("answers", "error"),
+    [
+        ([requests.Timeout()] * 4, requests.Timeout),
+        ([503] * 4, requests.HTTPError),
+        ([403], requests.HTTPError),  # asking again would not help
+    ],
+)
+def test_a_lasting_problem_stops_the_extract(raw, waits, answers, error):
+    session = UnreliableSession(*answers)
+    with pytest.raises(error):
+        cafef.download(session, "Index", FRIDAY)
+    assert session.answers == []
+    assert not (config.LAKE_DIR / "original").exists()
+
+
+def test_downloads_are_kept_unchanged_with_every_correction(raw):
+    name = "CafeF.Index.25122026.zip"
+    first = archive("VNINDEX,20261225,1,2,1,1700.5,9")
+    corrected = archive("VNINDEX,20261225,1,2,1,1701.5,9")
+    for content in [first, first, corrected]:
+        session = FakeSession({name: content})
+        assert cafef.download(session, "Index", FRIDAY) == content
+        assert session.asked == [name]  # a recent file is always asked for again
+        fetched_on(FRIDAY + timedelta(days=1))
+    kept = (config.LAKE_DIR / "original/cafef/2026-12-25").iterdir()
+    assert {path.read_bytes() for path in kept} == {first, corrected}
+
+
+def fetched_on(day):
+    """Pretend that every saved file was fetched on this day."""
+    noon = datetime.combine(day, time(12)).timestamp()
+    for path in config.LAKE_DIR.glob("original/cafef/*/*.zip"):
+        os.utime(path, (noon, noon))
+
+
+def test_old_sessions_are_read_from_the_saved_copy(raw, monkeypatch):
+    monkeypatch.setattr(cafef, "MAX_SESSIONS", 1)
+    files = {
+        "CafeF.SolieuGD.Raw.25122026.zip": archive("FPT,20261225,95,95,95,95,1"),
+        "CafeF.Index.25122026.zip": archive("VNINDEX,20261225,1,2,1,1700.5,9"),
+    }
+    first = cafef.fetch(FRIDAY, FRIDAY, FakeSession(files))
+    fetched_on(FRIDAY + timedelta(days=7))
+    offline = FakeSession({})
+    assert cafef.fetch(FRIDAY, FRIDAY, offline).equals(first)
+    assert offline.asked == []
+    # The saved session does not count towards the limit of one download.
+    cafef.fetch(FRIDAY, MONDAY, offline)
+    assert len(offline.asked) == 2
